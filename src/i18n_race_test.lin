@@ -1,0 +1,96 @@
+//! 8-coroutine concurrent `Catalog` lookup, pluralization, and `Accept-Language` negotiation `--race` test.
+
+@file:When(BuildTarget.IS_TEST && BuildTarget.HAS_THREADS)
+
+import std.testing
+
+@Test
+fun TestConcurrentRaceCatalogLookupAndNegotiation8Coroutines(t: ^testing.Test) {
+	var cat = match Catalog.New("en") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	_ = cat.AddMessages("en", [
+		"greet": "Hello, {name}!",
+		"items.one": "{count} item",
+		"items.other": "{count} items",
+		"rank.one": "{count}st",
+		"rank.two": "{count}nd",
+		"rank.few": "{count}rd",
+		"rank.other": "{count}th",
+	])
+	_ = cat.AddMessages("zh-CN", ["greet": "你好，{name}！🌍", "items.other": "{count} 个项目"])
+	_ = cat.AddMessages("fr", [
+		"greet": "Bonjour, {name}!",
+		"items.one": "{count} élément",
+		"items.other": "{count} éléments",
+	])
+
+	let doneCh: Channel[Bool] = Channel[Bool].New(8)
+	var g: I64 = 0
+	for g < 8 {
+		let gid = g
+		_ = spawn {
+			var ok = true
+			var i: I64 = 0
+			for i < 40 {
+				let neg = cat.Negotiate("zh-Hans-CN;q=0.9, fr;q=0.7, en;q=0.5")
+				if neg != "zh-CN" {
+					ok = false
+				}
+				match cat.TF("zh-Hans-CN", "greet", ["name": "用户" + gid.ToString()]) {
+					.Ok(s) => {
+						if s != "你好，用户" + gid.ToString() + "！🌍" {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				match cat.TPlural("en", "items", i % 3, [:]) {
+					.Ok(s) => {
+						let want = if i % 3 == 1 {
+							"1 item"
+						} else {
+							(i % 3).ToString() + " items"
+						}
+						if s != want {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				match cat.TOrdinal("en", "rank", 2, [:]) {
+					.Ok(s) => {
+						if s != "2nd" {
+							ok = false
+						}
+					}
+					.Err(_) => {
+						ok = false
+					}
+				}
+				i += 1
+			}
+			_ = doneCh <- ok
+		}
+		g += 1
+	}
+	var passed: I64 = 0
+	var r: I64 = 0
+	for r < 8 {
+		if let .Some(ok) = <-doneCh {
+			if ok {
+				passed += 1
+			}
+		}
+		r += 1
+	}
+	t.Equal(passed, 8, "all 8 concurrent i18n lookup coroutines must pass")
+}

@@ -97,7 +97,12 @@ pub fun Interpolate(
 	.Ok(sb.Build())
 }
 
-fun FlattenJsonObject(obj: Map[String, json.Value], prefix: String, out: Map[String, String]) {
+const MAX_BUNDLE_NESTING_DEPTH: I64 = 64
+
+fun FlattenJsonObject(obj: Map[String, json.Value], prefix: String, out: Map[String, String], depth: I64) {
+	if depth >= MAX_BUNDLE_NESTING_DEPTH {
+		return
+	}
 	for k, v in obj {
 		let fullKey = if prefix.Len() == 0 {
 			k
@@ -106,7 +111,7 @@ fun FlattenJsonObject(obj: Map[String, json.Value], prefix: String, out: Map[Str
 		}
 		match v {
 			.Str(s) => out.Set(fullKey, s)
-			.Obj(nested) => FlattenJsonObject(nested, fullKey, out)
+			.Obj(nested) => FlattenJsonObject(nested, fullKey, out, depth + 1)
 			.Int(n) => out.Set(fullKey, n.ToString())
 			.Float(f) => out.Set(fullKey, f.ToString())
 			.Bool(b) => out.Set(fullKey, if b { "true" } else { "false" })
@@ -124,14 +129,17 @@ pub fun ParseJsonBundle(rawJson: String) -> Map[String, String] ! I18nError {
 	match val {
 		.Obj(m) => {
 			let out: Map[String, String] = [:]
-			FlattenJsonObject(m, "", out)
+			FlattenJsonObject(m, "", out, 0)
 			.Ok(out)
 		}
 		_ => .Err(I18nError.New(.ParseError, "json bundle root must be an object"))
 	}
 }
 
-fun FlattenTomlTable(tbl: Map[String, toml.Value], prefix: String, out: Map[String, String]) {
+fun FlattenTomlTable(tbl: Map[String, toml.Value], prefix: String, out: Map[String, String], depth: I64) {
+	if depth >= MAX_BUNDLE_NESTING_DEPTH {
+		return
+	}
 	for k, v in tbl {
 		let fullKey = if prefix.Len() == 0 {
 			k
@@ -140,7 +148,7 @@ fun FlattenTomlTable(tbl: Map[String, toml.Value], prefix: String, out: Map[Stri
 		}
 		match v {
 			.Str(s) => out.Set(fullKey, s)
-			.Table(nested) => FlattenTomlTable(nested, fullKey, out)
+			.Table(nested) => FlattenTomlTable(nested, fullKey, out, depth + 1)
 			.Int(n) => out.Set(fullKey, n.ToString())
 			.Float(f) => out.Set(fullKey, f.ToString())
 			.Bool(b) => out.Set(fullKey, if b { "true" } else { "false" })
@@ -158,7 +166,7 @@ pub fun ParseTomlBundle(rawToml: String) -> Map[String, String] ! I18nError {
 	match doc {
 		.Table(tbl) => {
 			let out: Map[String, String] = [:]
-			FlattenTomlTable(tbl, "", out)
+			FlattenTomlTable(tbl, "", out, 0)
 			.Ok(out)
 		}
 		_ => .Err(I18nError.New(.ParseError, "toml bundle root must be a table"))
@@ -232,6 +240,12 @@ def Catalog {
 			out.Push(k)
 		}
 		out
+	}
+
+	/// Negotiates the best registered locale for an HTTP `Accept-Language` header,
+	/// falling back to `defaultLocale` when no range matches.
+	pub fun Negotiate(self, acceptLanguage: String) -> String {
+		NegotiateLocale(acceptLanguage, self.Locales(), self.defaultLocale.Tag())
 	}
 
 	/// Resolves `key` along `localeTag`'s BCP-47 fallback chain, then `defaultLocale`.

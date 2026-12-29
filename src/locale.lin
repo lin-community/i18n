@@ -260,29 +260,261 @@ def PluralCategory {
 	}
 }
 
+/// Hard DoS ceilings for untrusted HTTP `Accept-Language` header parsing.
+pub const MAX_ACCEPT_LANGUAGE_BYTES: I64 = 4096
+pub const MAX_ACCEPT_LANGUAGE_ITEMS: I64 = 64
+
+/// Single parsed entry from an HTTP `Accept-Language` header (RFC 9110 §12.5.4).
+pub struct LanguageRange {
+	pub tag: String
+	pub quality: F64
+	pub isWildcard: Bool
+}
+
+fun ParseQualityValue(raw: String) -> ?F64 {
+	let s = raw.Trim()
+	let n = s.Len()
+	if n == 0 || n > 8 {
+		return .None
+	}
+	let first = s.ByteAt(0)
+	if first != b'0' && first != b'1' {
+		return .None
+	}
+	if n == 1 {
+		return .Some(if first == b'1' { 1.0 } else { 0.0 })
+	}
+	if s.ByteAt(1) != b'.' || n == 2 {
+		return .None
+	}
+	var fracNum: F64 = 0.0
+	var fracScale: F64 = 1.0
+	var i: I64 = 2
+	for i < n {
+		let b = s.ByteAt(i)
+		if b < b'0' || b > b'9' {
+			return .None
+		}
+		if first == b'1' && b != b'0' {
+			return .None
+		}
+		fracNum = fracNum * 10.0 + (b - b'0') as I64 as F64
+		fracScale = fracScale * 10.0
+		i += 1
+	}
+	if first == b'1' {
+		return .Some(1.0)
+	}
+	let val = fracNum / fracScale
+	if val < 0.0 || val > 1.0 {
+		return .None
+	}
+	.Some(val)
+}
+
+fun ParseAcceptLanguageEntries(header: String, includeZero: Bool) -> List[LanguageRange] {
+	let out: List[LanguageRange] = []
+	let trimmedAll = header.Trim()
+	if trimmedAll.Len() == 0 {
+		return out
+	}
+	let bounded = if trimmedAll.Len() > MAX_ACCEPT_LANGUAGE_BYTES {
+		trimmedAll.Slice(0, MAX_ACCEPT_LANGUAGE_BYTES)
+	} else {
+		trimmedAll
+	}
+	let items = bounded.Split(",")
+	var itemCount: I64 = 0
+	for rawItem in items {
+		if itemCount >= MAX_ACCEPT_LANGUAGE_ITEMS {
+			break
+		}
+		let item = rawItem.Trim()
+		if item.Len() == 0 {
+			continue
+		}
+		itemCount += 1
+		let segs = item.Split(";")
+		let rawTag = segs[0].Trim()
+		if rawTag.Len() == 0 {
+			continue
+		}
+		var q = 1.0
+		var qValid = true
+		var si: I64 = 1
+		for si < segs.Len() {
+			let param = segs[si].Trim()
+			if param.Len() >= 2 {
+				let p0 = param.ByteAt(0)
+				if (p0 == b'q' || p0 == b'Q') && param.Slice(1, param.Len()).Trim().StartsWith("=") {
+					let afterQ = param.Slice(1, param.Len()).Trim()
+					let qStr = afterQ.Slice(1, afterQ.Len()).Trim()
+					match ParseQualityValue(qStr) {
+						.Some(v) => {
+							q = v
+						}
+						.None => {
+							qValid = false
+						}
+					}
+				}
+			}
+			si += 1
+		}
+		if !qValid {
+			continue
+		}
+		if !includeZero && q <= 0.0 {
+			continue
+		}
+		if rawTag == "*" {
+			out.Push(LanguageRange{ tag: "*"; quality: q; isWildcard: true })
+			continue
+		}
+		match Locale.Parse(rawTag) {
+			.Ok(loc) => out.Push(LanguageRange{ tag: loc.Tag(); quality: q; isWildcard: false })
+			.Err(_) => {}
+		}
+	}
+	// Stable insertion sort descending by quality (tie-breaking preserves original header order).
+	var i: I64 = 1
+	for i < out.Len() {
+		let cur = out[i]
+		var j = i - 1
+		for j >= 0 && out[j].quality < cur.quality {
+			out[j + 1] = out[j]
+			j -= 1
+		}
+		out[j + 1] = cur
+		i += 1
+	}
+	out
+}
+
+/// Parses an HTTP `Accept-Language` header (RFC 9110 §12.5.4) into canonical BCP-47 ranges
+/// sorted descending by `q=` quality (stable tie-breaking), bounded against header DoS,
+/// dropping malformed tags, invalid `q` bounds (`<0`, `>1`, `NaN`), and `q=0` entries.
+pub fun ParseAcceptLanguage(header: String) -> List[LanguageRange] {
+	ParseAcceptLanguageEntries(header, false)
+}
+
+fun MatchSupportedLocale(candidateTag: String, supported: List[Locale], excluded: Map[String, Bool]) -> ?String {
+	let loc = match Locale.Parse(candidateTag) {
+		.Ok(l) => l
+		.Err(_) => return .None
+	}
+	// 1. Exact and hierarchical fallback match (e.g. zh-Hans-CN -> zh-Hans -> zh-CN -> zh).
+	let chain = loc.FallbackChain()
+	var ci: I64 = 0
+	for ci < chain.Len() {
+		let want = chain[ci]
+		var si: I64 = 0
+		for si < supported.Len() {
+			let sTag = supported[si].Tag()
+			if sTag == want && !excluded.Has(sTag) {
+				return .Some(sTag)
+			}
+			si += 1
+		}
+		ci += 1
+	}
+	// 2. Primary-language prefix match when caller requested bare language (e.g. "en" matches "en-US").
+	var si: I64 = 0
+	for si < supported.Len() {
+		let sup = supported[si]
+		if sup.language == loc.language && !excluded.Has(sup.Tag()) {
+			if loc.script.Len() == 0 || sup.script == loc.script {
+				return .Some(sup.Tag())
+			}
+		}
+		si += 1
+	}
+	.None
+}
+
+/// Negotiates the best supported locale for an HTTP `Accept-Language` header with BCP-47
+/// hierarchical fallback, `q=` sorting, tie-breaking, wildcard `*`, and `q=0` exclusion.
+pub fun NegotiateLocale(acceptLanguage: String, supportedTags: List[String], defaultLocale: String) -> String {
+	let fallback = match Locale.Parse(defaultLocale) {
+		.Ok(l) => l.Tag()
+		.Err(_) => defaultLocale
+	}
+	let supported: List[Locale] = []
+	for tag in supportedTags {
+		if let .Ok(l) = Locale.Parse(tag) {
+			supported.Push(l)
+		}
+	}
+	if supported.Len() == 0 {
+		return fallback
+	}
+	let allEntries = ParseAcceptLanguageEntries(acceptLanguage, true)
+	let excluded: Map[String, Bool] = [:]
+	for e in allEntries {
+		if e.quality <= 0.0 && !e.isWildcard {
+			excluded.Set(e.tag, true)
+		}
+	}
+	for e in allEntries {
+		if e.quality <= 0.0 {
+			continue
+		}
+		if e.isWildcard {
+			// Prefer defaultLocale if it is in supported and not excluded, otherwise first non-excluded supported locale.
+			var si: I64 = 0
+			for si < supported.Len() {
+				if supported[si].Tag() == fallback && !excluded.Has(fallback) {
+					return fallback
+				}
+				si += 1
+			}
+			si = 0
+			for si < supported.Len() {
+				let st = supported[si].Tag()
+				if !excluded.Has(st) {
+					return st
+				}
+				si += 1
+			}
+			return fallback
+		}
+		if let .Some(matched) = MatchSupportedLocale(e.tag, supported, excluded) {
+			return matched
+		}
+	}
+	fallback
+}
+
+fun AbsMod(nRaw: I64, m: I64) -> I64 {
+	let r = nRaw % m
+	if r < 0 { -r } else { r }
+}
+
 /// Evaluates CLDR cardinal plural rules for integer count `n` in `lang`.
 /// Covers `en`, `de`, `es`, `fr`, `zh`, `ja`, `ko`, `ru`, `pl`, `ar`, and default fallback.
 pub fun SelectCardinalPlural(lang: String, nRaw: I64) -> PluralCategory {
-	let n = if nRaw < 0 { -nRaw } else { nRaw }
+	let isZero = nRaw == 0
+	let isOne = nRaw == 1 || nRaw == -1
+	let isTwo = nRaw == 2 || nRaw == -2
 	let l = AsciiLower(lang)
 	if l == "zh" || l == "ja" || l == "ko" {
 		return .Other
 	}
 	if l == "en" || l == "de" || l == "es" || l == "it" || l == "pt" || l == "nl" {
-		if n == 1 {
+		if isOne {
 			return .One
 		}
 		return .Other
 	}
 	if l == "fr" {
-		if n == 0 || n == 1 {
+		if isZero || isOne {
 			return .One
 		}
 		return .Other
 	}
 	if l == "ru" || l == "uk" {
-		let m10 = n % 10
-		let m100 = n % 100
+		let m10 = AbsMod(nRaw, 10)
+		let m100 = AbsMod(nRaw, 100)
 		if m10 == 1 && m100 != 11 {
 			return .One
 		}
@@ -295,28 +527,28 @@ pub fun SelectCardinalPlural(lang: String, nRaw: I64) -> PluralCategory {
 		return .Other
 	}
 	if l == "pl" {
-		let m10 = n % 10
-		let m100 = n % 100
-		if n == 1 {
+		let m10 = AbsMod(nRaw, 10)
+		let m100 = AbsMod(nRaw, 100)
+		if isOne {
 			return .One
 		}
 		if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) {
 			return .Few
 		}
-		if (n != 1 && (m10 == 0 || m10 == 1)) || (m10 >= 5 && m10 <= 9) || (m100 >= 12 && m100 <= 14) {
+		if (!isOne && (m10 == 0 || m10 == 1)) || (m10 >= 5 && m10 <= 9) || (m100 >= 12 && m100 <= 14) {
 			return .Many
 		}
 		return .Other
 	}
 	if l == "ar" {
-		let m100 = n % 100
-		if n == 0 {
+		let m100 = AbsMod(nRaw, 100)
+		if isZero {
 			return .Zero
 		}
-		if n == 1 {
+		if isOne {
 			return .One
 		}
-		if n == 2 {
+		if isTwo {
 			return .Two
 		}
 		if m100 >= 3 && m100 <= 10 {
@@ -327,16 +559,16 @@ pub fun SelectCardinalPlural(lang: String, nRaw: I64) -> PluralCategory {
 		}
 		return .Other
 	}
-	if n == 1 { .One } else { .Other }
+	if isOne { .One } else { .Other }
 }
 
 /// Evaluates CLDR ordinal plural rules for integer count `n` in `lang` (e.g. `1st`, `2nd`, `3rd`, `4th`).
 pub fun SelectOrdinalPlural(lang: String, nRaw: I64) -> PluralCategory {
-	let n = if nRaw < 0 { -nRaw } else { nRaw }
+	let isOne = nRaw == 1 || nRaw == -1
 	let l = AsciiLower(lang)
 	if l == "en" {
-		let m10 = n % 10
-		let m100 = n % 100
+		let m10 = AbsMod(nRaw, 10)
+		let m100 = AbsMod(nRaw, 100)
 		if m10 == 1 && m100 != 11 {
 			return .One
 		}
@@ -349,7 +581,7 @@ pub fun SelectOrdinalPlural(lang: String, nRaw: I64) -> PluralCategory {
 		return .Other
 	}
 	if l == "fr" {
-		if n == 1 {
+		if isOne {
 			return .One
 		}
 		return .Other
