@@ -1,0 +1,164 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+struct MemoryBundleSource {
+	data: Map[String, Map[String, String]]
+}
+
+def MemoryBundleSource: BundleSource {
+	pub fun LoadPairs(self, localeTag: String) -> Map[String, String] ! I18nError {
+		match self.data.Get(localeTag) {
+			.Some(m) => .Ok(m)
+			.None => .Err(I18nError.New(.InvalidLocale, "missing source locale: " + localeTag))
+		}
+	}
+}
+
+@Test
+fun TestBcp47ParsingAndFallbackChain(t: ^testing.Test) {
+	let loc = match Locale.Parse("zh_hans_cn") {
+		.Ok(l) => l
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(loc.Tag(), "zh-Hans-CN")
+	t.Equal(loc.language, "zh")
+	t.Equal(loc.script, "Hans")
+	t.Equal(loc.region, "CN")
+	let chain = loc.FallbackChain()
+	t.Equal(chain[0], "zh-Hans-CN")
+	t.Equal(chain[1], "zh-Hans")
+	t.Equal(chain[2], "zh-CN")
+	t.Equal(chain[3], "zh")
+
+	match Locale.Parse("") {
+		.Ok(_) => t.Fail("empty locale must fail")
+		.Err(e) => t.Equal(e.kind, I18nErrorKind.InvalidLocale)
+	}
+	match Locale.Parse("en--US") {
+		.Ok(_) => t.Fail("empty subtag must fail")
+		.Err(e) => t.Equal(e.kind, I18nErrorKind.InvalidLocale)
+	}
+}
+
+@Test
+fun TestCldrCardinalAndOrdinalPlurals(t: ^testing.Test) {
+	t.Equal(SelectCardinalPlural("en", 1).Key(), "one")
+	t.Equal(SelectCardinalPlural("en", 2).Key(), "other")
+	t.Equal(SelectCardinalPlural("zh", 1).Key(), "other")
+	t.Equal(SelectCardinalPlural("ja", 5).Key(), "other")
+	t.Equal(SelectCardinalPlural("ko", 0).Key(), "other")
+	t.Equal(SelectCardinalPlural("fr", 0).Key(), "one")
+	t.Equal(SelectCardinalPlural("fr", 2).Key(), "other")
+	t.Equal(SelectCardinalPlural("ru", 1).Key(), "one")
+	t.Equal(SelectCardinalPlural("ru", 3).Key(), "few")
+	t.Equal(SelectCardinalPlural("ru", 5).Key(), "many")
+	t.Equal(SelectCardinalPlural("ru", 11).Key(), "many")
+	t.Equal(SelectCardinalPlural("pl", 1).Key(), "one")
+	t.Equal(SelectCardinalPlural("pl", 2).Key(), "few")
+	t.Equal(SelectCardinalPlural("pl", 12).Key(), "many")
+	t.Equal(SelectCardinalPlural("ar", 0).Key(), "zero")
+	t.Equal(SelectCardinalPlural("ar", 1).Key(), "one")
+	t.Equal(SelectCardinalPlural("ar", 2).Key(), "two")
+	t.Equal(SelectCardinalPlural("ar", 7).Key(), "few")
+	t.Equal(SelectCardinalPlural("ar", 20).Key(), "many")
+	t.Equal(SelectOrdinalPlural("en", 1).Key(), "one")
+	t.Equal(SelectOrdinalPlural("en", 2).Key(), "two")
+	t.Equal(SelectOrdinalPlural("en", 3).Key(), "few")
+	t.Equal(SelectOrdinalPlural("en", 11).Key(), "other")
+	t.Equal(SelectOrdinalPlural("en", 21).Key(), "one")
+}
+
+@Test
+fun TestCatalogLoadersInterpolationAndStrictMode(t: ^testing.Test) {
+	var cat = match Catalog.New("en-US") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	match cat.LoadJson(
+		"en",
+		#"{"nav":{"home":"Home"},"greet":"Hello, {name}! {{literal}}","items":{"one":"{count} item","other":"{count} items"},"rank":{"one":"{count}st","two":"{count}nd","few":"{count}rd","other":"{count}th"}}"#,
+	) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("LoadJson failed: " + e.ToString())
+			return
+		}
+	}
+	match cat.LoadToml("zh-Hans", """
+		[nav]
+		home = "首页"
+		greet = "你好，{name}！"
+		[items]
+		other = "{count} 项"
+
+		""") {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("LoadToml failed: " + e.ToString())
+			return
+		}
+	}
+	let srcMap: Map[String, Map[String, String]] = [:]
+	let deMsgs: Map[String, String] = [:]
+	deMsgs.Set("nav.home", "Startseite")
+	srcMap.Set("de", deMsgs)
+	match cat.LoadFromSource("de", MemoryBundleSource{ data: srcMap }) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("LoadFromSource failed: " + e.ToString())
+			return
+		}
+	}
+
+	// Fallback chain zh-Hans-CN -> zh-Hans -> en.
+	match cat.T("zh-Hans-CN", "nav.home") {
+		.Ok(s) => t.Equal(s, "首页")
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match cat.T("de", "nav.home") {
+		.Ok(s) => t.Equal(s, "Startseite")
+		.Err(e) => t.Fail(e.ToString())
+	}
+	// HTML escaping & literal braces.
+	cat.SetEscapeMode(.Html)
+	let p: Map[String, String] = [:]
+	p.Set("name", "<script>")
+	match cat.TF("en-GB", "greet", p) {
+		.Ok(s) => t.Equal(s, "Hello, &lt;script&gt;! {literal}")
+		.Err(e) => t.Fail(e.ToString())
+	}
+	// Cardinal & ordinal plurals.
+	match cat.TPlural("en", "items", 1, [:]) {
+		.Ok(s) => t.Equal(s, "1 item")
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match cat.TPlural("en", "items", 5, [:]) {
+		.Ok(s) => t.Equal(s, "5 items")
+		.Err(e) => t.Fail(e.ToString())
+	}
+	match cat.TOrdinal("en", "rank", 3, [:]) {
+		.Ok(s) => t.Equal(s, "3rd")
+		.Err(e) => t.Fail(e.ToString())
+	}
+	// Missing key fallback vs strict mode.
+	match cat.T("en", "does.not.exist") {
+		.Ok(s) => t.Equal(s, "does.not.exist")
+		.Err(e) => t.Fail(e.ToString())
+	}
+	cat.SetStrict(true)
+	match cat.T("en", "does.not.exist") {
+		.Ok(_) => t.Fail("strict missing key must fail")
+		.Err(e) => t.Equal(e.kind, I18nErrorKind.MissingKey)
+	}
+	match cat.TF("en", "greet", [:]) {
+		.Ok(_) => t.Fail("strict missing param must fail")
+		.Err(e) => t.Equal(e.kind, I18nErrorKind.MissingParam)
+	}
+}

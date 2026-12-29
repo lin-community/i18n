@@ -1,0 +1,358 @@
+//! Structured errors, BCP-47 locale parsing, fallback chains, and CLDR plural rules.
+
+import std.strings
+
+/// Error categories returned by `i18n`.
+pub enum I18nErrorKind {
+	InvalidLocale
+	MissingKey
+	MissingParam
+	ParseError
+	InvalidInput
+}
+
+/// Structured error returned by `i18n` loaders and strict translation calls.
+pub struct I18nError {
+	pub kind: I18nErrorKind
+	pub message: String
+}
+
+def I18nError {
+	/// Constructs a new `I18nError`.
+	pub fun New(kind: I18nErrorKind, message: String) -> I18nError {
+		I18nError{ kind: kind; message: message }
+	}
+
+	/// Formats this error with a stable `"i18n: <kind>: <message>"` prefix.
+	pub fun ToString(self) -> String {
+		let tag = match self.kind {
+			.InvalidLocale => "invalid_locale"
+			.MissingKey => "missing_key"
+			.MissingParam => "missing_param"
+			.ParseError => "parse_error"
+			.InvalidInput => "invalid_input"
+		}
+		"i18n: " + tag + ": " + self.message
+	}
+}
+
+/// Parsed BCP-47 locale tag (e.g. `zh-Hans-CN`, `en-US`, `fr-CA`).
+pub struct Locale {
+	pub language: String
+	pub script: String
+	pub region: String
+	pub raw: String
+}
+
+fun IsAsciiAlpha(b: U8) -> Bool {
+	(b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
+}
+
+fun IsAsciiDigit(b: U8) -> Bool {
+	b >= b'0' && b <= b'9'
+}
+
+fun IsAsciiAlnum(b: U8) -> Bool {
+	IsAsciiAlpha(b) || IsAsciiDigit(b)
+}
+
+fun AsciiLower(s: String) -> String {
+	let bs = s.Bytes()
+	let sb = StringBuilder.WithCapacity(bs.Len())
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b >= b'A' && b <= b'Z' {
+			sb.AppendByte(b + 32u8)
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun AsciiUpper(s: String) -> String {
+	let bs = s.Bytes()
+	let sb = StringBuilder.WithCapacity(bs.Len())
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b >= b'a' && b <= b'z' {
+			sb.AppendByte(b - 32u8)
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun AsciiTitle(s: String) -> String {
+	let bs = s.Bytes()
+	let sb = StringBuilder.WithCapacity(bs.Len())
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if i == 0 && b >= b'a' && b <= b'z' {
+			sb.AppendByte(b - 32u8)
+		} else if i > 0 && b >= b'A' && b <= b'Z' {
+			sb.AppendByte(b + 32u8)
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun AllAlpha(s: String) -> Bool {
+	if s.Len() == 0 {
+		return false
+	}
+	let bs = s.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		if !IsAsciiAlpha(bs[i]) {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+fun AllDigit(s: String) -> Bool {
+	if s.Len() == 0 {
+		return false
+	}
+	let bs = s.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		if !IsAsciiDigit(bs[i]) {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+fun AllAlnum(s: String) -> Bool {
+	if s.Len() == 0 {
+		return false
+	}
+	let bs = s.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		if !IsAsciiAlnum(bs[i]) {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+def Locale {
+	/// Parses and canonicalizes a BCP-47 locale tag (accepts `-` or `_` separators).
+	pub fun Parse(input: String) -> Locale ! I18nError {
+		let trimmed = input.Trim()
+		if trimmed.Len() == 0 || trimmed.Len() > 64 {
+			return .Err(I18nError.New(.InvalidLocale, "locale tag must be 1..=64 bytes"))
+		}
+		// Split on '-' or '_'.
+		let parts: List[String] = []
+		let bs = trimmed.Bytes()
+		var start: I64 = 0
+		var i: I64 = 0
+		for i <= bs.Len() {
+			if i == bs.Len() || bs[i] == b'-' || bs[i] == b'_' {
+				if i == start {
+					return .Err(I18nError.New(.InvalidLocale, "empty subtag in locale: " + trimmed))
+				}
+				parts.Push(String.FromBytes(bs[start..i]))
+				start = i + 1
+			}
+			i += 1
+		}
+		let lang = AsciiLower(parts[0])
+		if lang.Len() < 2 || lang.Len() > 3 || !AllAlpha(lang) {
+			return .Err(I18nError.New(.InvalidLocale, "invalid primary language subtag: " + parts[0]))
+		}
+		var script = ""
+		var region = ""
+		var idx: I64 = 1
+		if idx < parts.Len() && parts[idx].Len() == 4 && AllAlpha(parts[idx]) {
+			script = AsciiTitle(parts[idx])
+			idx += 1
+		}
+		if idx < parts.Len() {
+			let p = parts[idx]
+			if (p.Len() == 2 && AllAlpha(p)) || (p.Len() == 3 && AllDigit(p)) {
+				region = AsciiUpper(p)
+				idx += 1
+			}
+		}
+		// Reject malformed trailing subtags (must be non-empty alnum 1..=8 chars).
+		for idx < parts.Len() {
+			let p = parts[idx]
+			if p.Len() < 1 || p.Len() > 8 || !AllAlnum(p) {
+				return .Err(I18nError.New(.InvalidLocale, "invalid subtag: " + p))
+			}
+			idx += 1
+		}
+		let sb = StringBuilder.New()
+		sb.Append(lang)
+		if script.Len() > 0 {
+			sb.Append("-")
+			sb.Append(script)
+		}
+		if region.Len() > 0 {
+			sb.Append("-")
+			sb.Append(region)
+		}
+		.Ok(Locale{
+			language: lang
+			script: script
+			region: region
+			raw: sb.Build()
+		})
+	}
+
+	/// Returns the canonical BCP-47 tag (e.g. `"zh-Hans-CN"`).
+	pub fun Tag(self) -> String {
+		self.raw
+	}
+
+	/// Computes the ordered BCP-47 fallback chain (e.g. `zh-Hans-CN` -> `zh-Hans` -> `zh`).
+	pub fun FallbackChain(self) -> List[String] {
+		let out: List[String] = [self.raw]
+		if self.script.Len() > 0 && self.region.Len() > 0 {
+			out.Push(self.language + "-" + self.script)
+			out.Push(self.language + "-" + self.region)
+		}
+		if self.language != self.raw {
+			out.Push(self.language)
+		}
+		out
+	}
+}
+
+/// CLDR plural category identifiers.
+pub enum PluralCategory {
+	Zero
+	One
+	Two
+	Few
+	Many
+	Other
+}
+
+def PluralCategory {
+	/// Returns the lowercase CLDR suffix key (`"zero"`, `"one"`, `"two"`, `"few"`, `"many"`, `"other"`).
+	pub fun Key(self) -> String {
+		match self {
+			.Zero => "zero"
+			.One => "one"
+			.Two => "two"
+			.Few => "few"
+			.Many => "many"
+			.Other => "other"
+		}
+	}
+}
+
+/// Evaluates CLDR cardinal plural rules for integer count `n` in `lang`.
+/// Covers `en`, `de`, `es`, `fr`, `zh`, `ja`, `ko`, `ru`, `pl`, `ar`, and default fallback.
+pub fun SelectCardinalPlural(lang: String, nRaw: I64) -> PluralCategory {
+	let n = if nRaw < 0 { -nRaw } else { nRaw }
+	let l = AsciiLower(lang)
+	if l == "zh" || l == "ja" || l == "ko" {
+		return .Other
+	}
+	if l == "en" || l == "de" || l == "es" || l == "it" || l == "pt" || l == "nl" {
+		if n == 1 {
+			return .One
+		}
+		return .Other
+	}
+	if l == "fr" {
+		if n == 0 || n == 1 {
+			return .One
+		}
+		return .Other
+	}
+	if l == "ru" || l == "uk" {
+		let m10 = n % 10
+		let m100 = n % 100
+		if m10 == 1 && m100 != 11 {
+			return .One
+		}
+		if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) {
+			return .Few
+		}
+		if m10 == 0 || (m10 >= 5 && m10 <= 9) || (m100 >= 11 && m100 <= 14) {
+			return .Many
+		}
+		return .Other
+	}
+	if l == "pl" {
+		let m10 = n % 10
+		let m100 = n % 100
+		if n == 1 {
+			return .One
+		}
+		if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) {
+			return .Few
+		}
+		if (n != 1 && (m10 == 0 || m10 == 1)) || (m10 >= 5 && m10 <= 9) || (m100 >= 12 && m100 <= 14) {
+			return .Many
+		}
+		return .Other
+	}
+	if l == "ar" {
+		let m100 = n % 100
+		if n == 0 {
+			return .Zero
+		}
+		if n == 1 {
+			return .One
+		}
+		if n == 2 {
+			return .Two
+		}
+		if m100 >= 3 && m100 <= 10 {
+			return .Few
+		}
+		if m100 >= 11 && m100 <= 99 {
+			return .Many
+		}
+		return .Other
+	}
+	if n == 1 { .One } else { .Other }
+}
+
+/// Evaluates CLDR ordinal plural rules for integer count `n` in `lang` (e.g. `1st`, `2nd`, `3rd`, `4th`).
+pub fun SelectOrdinalPlural(lang: String, nRaw: I64) -> PluralCategory {
+	let n = if nRaw < 0 { -nRaw } else { nRaw }
+	let l = AsciiLower(lang)
+	if l == "en" {
+		let m10 = n % 10
+		let m100 = n % 100
+		if m10 == 1 && m100 != 11 {
+			return .One
+		}
+		if m10 == 2 && m100 != 12 {
+			return .Two
+		}
+		if m10 == 3 && m100 != 13 {
+			return .Few
+		}
+		return .Other
+	}
+	if l == "fr" {
+		if n == 1 {
+			return .One
+		}
+		return .Other
+	}
+	.Other
+}

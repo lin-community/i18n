@@ -1,0 +1,32 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Bench
+fun BenchI18nTranslateInterpolate(b: ^testing.Bench) {
+	var cat = match Catalog.New("en") {
+		.Ok(c) => c
+		.Err(_) => return
+	}
+	_ = cat.LoadJson("zh-Hans", #"{"greet":"你好，{name}，你有 {count} 条消息"}"#)
+	let params: Map[String, String] = [:]
+	params.Set("name", "林")
+	params.Set("count", "3")
+	b.Iter { =>
+		match cat.TF("zh-Hans-CN", "greet", params) {
+			.Ok(s) => b.Keep(s.Len())
+			.Err(_) => b.Keep(0)
+		}
+	}
+}
+
+@Bench
+fun BenchI18nPluralSelect(b: ^testing.Bench) {
+	b.Iter { =>
+		var acc: I64 = 0
+		acc += SelectCardinalPlural("ru", 23).Key().Len()
+		acc += SelectCardinalPlural("ar", 7).Key().Len()
+		acc += SelectOrdinalPlural("en", 42).Key().Len()
+		b.Keep(acc)
+	}
+}

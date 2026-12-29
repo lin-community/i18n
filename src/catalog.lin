@@ -1,0 +1,345 @@
+//! Translation catalogs, safe `{param}` interpolation, strict/fallback lookup,
+//! and TOML / JSON / KV-DIP / `@Embed`-compatible bundle loaders.
+
+import std.json
+import std.strings
+import toml
+
+/// Escaping policy applied to interpolated `{param}` values.
+pub enum EscapeMode {
+	None
+	Html
+}
+
+/// Abstraction for loading key-value translation pairs from any KV store or `@Embed` map.
+pub trait BundleSource {
+	fun LoadPairs(self, localeTag: String) -> Map[String, String] ! I18nError
+}
+
+/// Escapes HTML metacharacters (`&`, `<`, `>`, `"`, `'`) to prevent XSS during interpolation.
+pub fun EscapeHtml(s: String) -> String {
+	let bs = s.Bytes()
+	let sb = StringBuilder.WithCapacity(bs.Len())
+	var i: I64 = 0
+	for i < bs.Len() {
+		let c = bs[i]
+		if c == b'&' {
+			sb.Append("&amp;")
+		} else if c == b'<' {
+			sb.Append("&lt;")
+		} else if c == b'>' {
+			sb.Append("&gt;")
+		} else if c == b'"' {
+			sb.Append("&quot;")
+		} else if c == b'\'' {
+			sb.Append("&#39;")
+		} else {
+			sb.AppendByte(c)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+/// Replaces `{name}` placeholders using `params`, supporting `{{` / `}}` literal braces.
+/// Fails closed with `.MissingParam` when `strict` is `true` and a placeholder is unresolved.
+pub fun Interpolate(
+	template: String,
+	params: Map[String, String],
+	escapeMode: EscapeMode,
+	strict: Bool,
+) -> String ! I18nError {
+	let bs = template.Bytes()
+	let n = bs.Len()
+	let sb = StringBuilder.WithCapacity(n + 16)
+	var i: I64 = 0
+	for i < n {
+		let c = bs[i]
+		if c == b'{' {
+			if i + 1 < n && bs[i + 1] == b'{' {
+				sb.AppendByte(b'{')
+				i += 2
+				continue
+			}
+			var end = i + 1
+			for end < n && bs[end] != b'}' {
+				end += 1
+			}
+			if end >= n {
+				return .Err(I18nError.New(.InvalidInput, "unclosed '{' placeholder in template"))
+			}
+			let key = String.FromBytes(bs[i + 1..end]).Trim()
+			match params.Get(key) {
+				.Some(val) => {
+					match escapeMode {
+						.None => sb.Append(val)
+						.Html => sb.Append(EscapeHtml(val))
+					}
+				}
+				.None => {
+					if strict {
+						return .Err(I18nError.New(.MissingParam, "missing interpolation parameter: " + key))
+					}
+					sb.AppendByte(b'{')
+					sb.Append(key)
+					sb.AppendByte(b'}')
+				}
+			}
+			i = end + 1
+		} else if c == b'}' && i + 1 < n && bs[i + 1] == b'}' {
+			sb.AppendByte(b'}')
+			i += 2
+		} else {
+			sb.AppendByte(c)
+			i += 1
+		}
+	}
+	.Ok(sb.Build())
+}
+
+fun FlattenJsonObject(obj: Map[String, json.Value], prefix: String, out: Map[String, String]) {
+	for k, v in obj {
+		let fullKey = if prefix.Len() == 0 {
+			k
+		} else {
+			prefix + "." + k
+		}
+		match v {
+			.Str(s) => out.Set(fullKey, s)
+			.Obj(nested) => FlattenJsonObject(nested, fullKey, out)
+			.Int(n) => out.Set(fullKey, n.ToString())
+			.Float(f) => out.Set(fullKey, f.ToString())
+			.Bool(b) => out.Set(fullKey, if b { "true" } else { "false" })
+			_ => {}
+		}
+	}
+}
+
+/// Parses a JSON translation bundle (supports nested objects flattened with `.`).
+pub fun ParseJsonBundle(rawJson: String) -> Map[String, String] ! I18nError {
+	let val = match json.Parse(rawJson) {
+		.Ok(v) => v
+		.Err(e) => return .Err(I18nError.New(.ParseError, "json bundle: " + e.ToString()))
+	}
+	match val {
+		.Obj(m) => {
+			let out: Map[String, String] = [:]
+			FlattenJsonObject(m, "", out)
+			.Ok(out)
+		}
+		_ => .Err(I18nError.New(.ParseError, "json bundle root must be an object"))
+	}
+}
+
+fun FlattenTomlTable(tbl: Map[String, toml.Value], prefix: String, out: Map[String, String]) {
+	for k, v in tbl {
+		let fullKey = if prefix.Len() == 0 {
+			k
+		} else {
+			prefix + "." + k
+		}
+		match v {
+			.Str(s) => out.Set(fullKey, s)
+			.Table(nested) => FlattenTomlTable(nested, fullKey, out)
+			.Int(n) => out.Set(fullKey, n.ToString())
+			.Float(f) => out.Set(fullKey, f.ToString())
+			.Bool(b) => out.Set(fullKey, if b { "true" } else { "false" })
+			_ => {}
+		}
+	}
+}
+
+/// Parses a TOML translation bundle (supports nested `[section]` tables flattened with `.`).
+pub fun ParseTomlBundle(rawToml: String) -> Map[String, String] ! I18nError {
+	let doc = match toml.Parse(rawToml) {
+		.Ok(d) => d
+		.Err(e) => return .Err(I18nError.New(.ParseError, "toml bundle: " + e.ToString()))
+	}
+	match doc {
+		.Table(tbl) => {
+			let out: Map[String, String] = [:]
+			FlattenTomlTable(tbl, "", out)
+			.Ok(out)
+		}
+		_ => .Err(I18nError.New(.ParseError, "toml bundle root must be a table"))
+	}
+}
+
+/// Multi-locale translation catalog with fallback chains, pluralization, and strict/fallback modes.
+pub struct Catalog {
+	defaultLocale: Locale
+	strict: Bool
+	escapeMode: EscapeMode
+	bundles: Map[String, Map[String, String]]
+}
+
+def Catalog {
+	/// Creates a new catalog defaulting to `defaultLocaleTag` (e.g. `"en"`).
+	pub fun New(defaultLocaleTag: String) -> Catalog ! I18nError {
+		let loc = try Locale.Parse(defaultLocaleTag)
+		.Ok(Catalog{
+			defaultLocale: loc
+			strict: false
+			escapeMode: .None
+			bundles: [:]
+		})
+	}
+
+	/// Enables or disables strict mode (errors on missing key or missing placeholder).
+	pub fun SetStrict(var self, strict: Bool) {
+		self.strict = strict
+	}
+
+	/// Sets the escaping policy applied during `{param}` interpolation.
+	pub fun SetEscapeMode(var self, mode: EscapeMode) {
+		self.escapeMode = mode
+	}
+
+	/// Registers or merges a flat `Map[String, String]` bundle for `localeTag` (`@Embed`-friendly).
+	pub fun AddMessages(var self, localeTag: String, messages: Map[String, String]) -> Unit ! I18nError {
+		let loc = try Locale.Parse(localeTag)
+		let key = loc.Tag()
+		let existing = self.bundles.GetOr(key, [:])
+		for k, v in messages {
+			existing.Set(k, v)
+		}
+		self.bundles.Set(key, existing)
+		.Ok(.())
+	}
+
+	/// Loads and registers a JSON translation bundle for `localeTag`.
+	pub fun LoadJson(var self, localeTag: String, rawJson: String) -> Unit ! I18nError {
+		let msgs = try ParseJsonBundle(rawJson)
+		self.AddMessages(localeTag, msgs)
+	}
+
+	/// Loads and registers a TOML translation bundle for `localeTag`.
+	pub fun LoadToml(var self, localeTag: String, rawToml: String) -> Unit ! I18nError {
+		let msgs = try ParseTomlBundle(rawToml)
+		self.AddMessages(localeTag, msgs)
+	}
+
+	/// Loads translations from any `BundleSource` (e.g. KV store or `@Embed` registry).
+	pub fun LoadFromSource[S](var self, localeTag: String, src: S) -> Unit ! I18nError where S: BundleSource {
+		let msgs = try src.LoadPairs(localeTag)
+		self.AddMessages(localeTag, msgs)
+	}
+
+	/// Returns the registered canonical locale tags.
+	pub fun Locales(self) -> List[String] {
+		let out: List[String] = []
+		for k, _ in self.bundles {
+			out.Push(k)
+		}
+		out
+	}
+
+	/// Resolves `key` along `localeTag`'s BCP-47 fallback chain, then `defaultLocale`.
+	pub fun LookupRaw(self, localeTag: String, key: String) -> ?String ! I18nError {
+		let loc = try Locale.Parse(localeTag)
+		let chain = loc.FallbackChain()
+		var i: I64 = 0
+		for i < chain.Len() {
+			match self.bundles.Get(chain[i]) {
+				.Some(b) => {
+					if let .Some(v) = b.Get(key) {
+						return .Ok(.Some(v))
+					}
+				}
+				.None => {}
+			}
+			i += 1
+		}
+		// Fall back to defaultLocale chain if different.
+		if loc.Tag() != self.defaultLocale.Tag() {
+			let dChain = self.defaultLocale.FallbackChain()
+			i = 0
+			for i < dChain.Len() {
+				match self.bundles.Get(dChain[i]) {
+					.Some(b) => {
+						if let .Some(v) = b.Get(key) {
+							return .Ok(.Some(v))
+						}
+					}
+					.None => {}
+				}
+				i += 1
+			}
+		}
+		.Ok(.None)
+	}
+
+	/// Translates `key` for `localeTag` with no parameters.
+	pub fun T(self, localeTag: String, key: String) -> String ! I18nError {
+		self.TF(localeTag, key, [:])
+	}
+
+	/// Translates `key` for `localeTag` with named `{param}` interpolation.
+	pub fun TF(self, localeTag: String, key: String, params: Map[String, String]) -> String ! I18nError {
+		let tmpl = match try self.LookupRaw(localeTag, key) {
+			.Some(v) => v
+			.None => {
+				if self.strict {
+					return .Err(I18nError.New(.MissingKey, "missing key '" + key + "' for locale " + localeTag))
+				}
+				return .Ok(key)
+			}
+		}
+		Interpolate(tmpl, params, self.escapeMode, self.strict)
+	}
+
+	/// Translates a cardinal plural key (`<baseKey>.zero|one|two|few|many|other`), injecting `{count}`.
+	pub fun TPlural(
+		self,
+		localeTag: String,
+		baseKey: String,
+		count: I64,
+		params: Map[String, String],
+	) -> String ! I18nError {
+		let loc = try Locale.Parse(localeTag)
+		let cat = SelectCardinalPlural(loc.language, count)
+		let effParams: Map[String, String] = [:]
+		for k, v in params {
+			effParams.Set(k, v)
+		}
+		if !effParams.Has("count") {
+			effParams.Set("count", count.ToString())
+		}
+		let specificKey = baseKey + "." + cat.Key()
+		match try self.LookupRaw(localeTag, specificKey) {
+			.Some(v) => return Interpolate(v, effParams, self.escapeMode, self.strict)
+			.None => {}
+		}
+		let otherKey = baseKey + ".other"
+		match try self.LookupRaw(localeTag, otherKey) {
+			.Some(v) => return Interpolate(v, effParams, self.escapeMode, self.strict)
+			.None => {}
+		}
+		self.TF(localeTag, baseKey, effParams)
+	}
+
+	/// Translates an ordinal plural key (`<baseKey>.one|two|few|other`), injecting `{count}`.
+	pub fun TOrdinal(
+		self,
+		localeTag: String,
+		baseKey: String,
+		count: I64,
+		params: Map[String, String],
+	) -> String ! I18nError {
+		let loc = try Locale.Parse(localeTag)
+		let cat = SelectOrdinalPlural(loc.language, count)
+		let effParams: Map[String, String] = [:]
+		for k, v in params {
+			effParams.Set(k, v)
+		}
+		if !effParams.Has("count") {
+			effParams.Set("count", count.ToString())
+		}
+		let specificKey = baseKey + "." + cat.Key()
+		match try self.LookupRaw(localeTag, specificKey) {
+			.Some(v) => return Interpolate(v, effParams, self.escapeMode, self.strict)
+			.None => {}
+		}
+		self.TF(localeTag, baseKey + ".other", effParams)
+	}
+}
