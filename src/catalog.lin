@@ -2,7 +2,6 @@
 //! and TOML / JSON / KV-DIP / `@Embed`-compatible bundle loaders.
 
 import std.json
-import std.strings
 import toml
 
 /// Escaping policy applied to interpolated `{param}` values.
@@ -16,29 +15,175 @@ pub trait BundleSource {
 	fun LoadPairs(self, localeTag: String) -> Map[String, String] ! I18nError
 }
 
-/// Escapes HTML metacharacters (`&`, `<`, `>`, `"`, `'`) to prevent XSS during interpolation.
-pub fun EscapeHtml(s: String) -> String {
+/// Appends HTML-escaped text (`&`, `<`, `>`, `"`, `'`) directly into `sb`, bulk-copying clean runs.
+pub fun EscapeHtmlInto(s: String, sb: StringBuilder) {
 	let bs = s.Bytes()
-	let sb = StringBuilder.WithCapacity(bs.Len())
+	let n = bs.Len()
+	var chunkStart: I64 = 0
 	var i: I64 = 0
-	for i < bs.Len() {
+	for i < n {
 		let c = bs[i]
-		if c == b'&' {
-			sb.Append("&amp;")
-		} else if c == b'<' {
-			sb.Append("&lt;")
-		} else if c == b'>' {
-			sb.Append("&gt;")
-		} else if c == b'"' {
-			sb.Append("&quot;")
-		} else if c == b'\'' {
-			sb.Append("&#39;")
-		} else {
-			sb.AppendByte(c)
+		if c == b'&' || c == b'<' || c == b'>' || c == b'"' || c == b'\'' {
+			if i > chunkStart {
+				sb.AppendSlice(bs[chunkStart..i])
+			}
+			if c == b'&' {
+				sb.Append("&amp;")
+			} else if c == b'<' {
+				sb.Append("&lt;")
+			} else if c == b'>' {
+				sb.Append("&gt;")
+			} else if c == b'"' {
+				sb.Append("&quot;")
+			} else {
+				sb.Append("&#39;")
+			}
+			chunkStart = i + 1
 		}
 		i += 1
 	}
+	if chunkStart == 0 {
+		sb.Append(s)
+	} else if chunkStart < n {
+		sb.AppendSlice(bs[chunkStart..n])
+	}
+}
+
+/// Escapes HTML metacharacters (`&`, `<`, `>`, `"`, `'`) to prevent XSS during interpolation.
+/// Zero-allocation fast path when `s` contains no HTML metacharacters.
+pub fun EscapeHtml(s: String) -> String {
+	let bs = s.Bytes()
+	let n = bs.Len()
+	var first: I64 = -1
+	var i: I64 = 0
+	for i < n {
+		let c = bs[i]
+		if c == b'&' || c == b'<' || c == b'>' || c == b'"' || c == b'\'' {
+			first = i
+			break
+		}
+		i += 1
+	}
+	if first < 0 {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(n + 16)
+	EscapeHtmlInto(s, sb)
 	sb.Build()
+}
+
+@Inline
+@NoGC
+fun HasBraceBytes(bs: Slice[U8]) -> Bool {
+	let n = bs.Len()
+	var i: I64 = 0
+	for i < n {
+		let c = bs[i]
+		if c == b'{' || c == b'}' {
+			return true
+		}
+		i += 1
+	}
+	false
+}
+
+/// Core single-pass `{name}` interpolation streaming into `sb`, supporting an optional implicit `{count}`
+/// integer without cloning `params` or allocating `count.ToString()`.
+fun InterpolateIntoInternal(
+	template: String,
+	params: ?Map[String, String],
+	hasImplicitCount: Bool,
+	implicitCount: I64,
+	escapeMode: EscapeMode,
+	strict: Bool,
+	sb: StringBuilder,
+) -> Unit ! I18nError {
+	let bs = template.Bytes()
+	let n = bs.Len()
+	var chunkStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let c = bs[i]
+		if c == b'{' {
+			if i > chunkStart {
+				sb.AppendSlice(bs[chunkStart..i])
+			}
+			if i + 1 < n && bs[i + 1] == b'{' {
+				sb.AppendByte(b'{')
+				i += 2
+				chunkStart = i
+				continue
+			}
+			var end = i + 1
+			for end < n && bs[end] != b'}' {
+				end += 1
+			}
+			if end >= n {
+				return .Err(I18nError.New(.InvalidInput, "unclosed '{' placeholder in template"))
+			}
+			var kLo = i + 1
+			var kHi = end
+			for kLo < kHi && IsAsciiSpace(bs[kLo]) {
+				kLo += 1
+			}
+			for kHi > kLo && IsAsciiSpace(bs[kHi - 1]) {
+				kHi -= 1
+			}
+			let key = template.Slice(kLo, kHi)
+			let found: ?String = match params {
+				.Some(pm) => pm.Get(key)
+				.None => .None
+			}
+			match found {
+				.Some(val) => {
+					match escapeMode {
+						.None => sb.Append(val)
+						.Html => EscapeHtmlInto(val, sb)
+					}
+				}
+				.None => {
+					if hasImplicitCount && key == "count" {
+						sb.AppendI64(implicitCount)
+					} else if strict {
+						return .Err(I18nError.New(.MissingParam, "missing interpolation parameter: " + key))
+					} else {
+						sb.AppendByte(b'{')
+						sb.Append(key)
+						sb.AppendByte(b'}')
+					}
+				}
+			}
+			i = end + 1
+			chunkStart = i
+		} else if c == b'}' && i + 1 < n && bs[i + 1] == b'}' {
+			if i > chunkStart {
+				sb.AppendSlice(bs[chunkStart..i])
+			}
+			sb.AppendByte(b'}')
+			i += 2
+			chunkStart = i
+		} else {
+			i += 1
+		}
+	}
+	if chunkStart == 0 {
+		sb.Append(template)
+	} else if chunkStart < n {
+		sb.AppendSlice(bs[chunkStart..n])
+	}
+	.Ok(.())
+}
+
+/// Streams `{name}` interpolation directly into `sb` with zero intermediate allocations.
+/// Supports `{{` / `}}` literal braces and fails closed with `.MissingParam` when `strict` is `true`.
+pub fun InterpolateInto(
+	template: String,
+	params: Map[String, String],
+	escapeMode: EscapeMode,
+	strict: Bool,
+	sb: StringBuilder,
+) -> Unit ! I18nError {
+	InterpolateIntoInternal(template, .Some(params), false, 0, escapeMode, strict, sb)
 }
 
 /// Replaces `{name}` placeholders using `params`, supporting `{{` / `}}` literal braces.
@@ -50,50 +195,11 @@ pub fun Interpolate(
 	strict: Bool,
 ) -> String ! I18nError {
 	let bs = template.Bytes()
-	let n = bs.Len()
-	let sb = StringBuilder.WithCapacity(n + 16)
-	var i: I64 = 0
-	for i < n {
-		let c = bs[i]
-		if c == b'{' {
-			if i + 1 < n && bs[i + 1] == b'{' {
-				sb.AppendByte(b'{')
-				i += 2
-				continue
-			}
-			var end = i + 1
-			for end < n && bs[end] != b'}' {
-				end += 1
-			}
-			if end >= n {
-				return .Err(I18nError.New(.InvalidInput, "unclosed '{' placeholder in template"))
-			}
-			let key = String.FromBytes(bs[i + 1..end]).Trim()
-			match params.Get(key) {
-				.Some(val) => {
-					match escapeMode {
-						.None => sb.Append(val)
-						.Html => sb.Append(EscapeHtml(val))
-					}
-				}
-				.None => {
-					if strict {
-						return .Err(I18nError.New(.MissingParam, "missing interpolation parameter: " + key))
-					}
-					sb.AppendByte(b'{')
-					sb.Append(key)
-					sb.AppendByte(b'}')
-				}
-			}
-			i = end + 1
-		} else if c == b'}' && i + 1 < n && bs[i + 1] == b'}' {
-			sb.AppendByte(b'}')
-			i += 2
-		} else {
-			sb.AppendByte(c)
-			i += 1
-		}
+	if !HasBraceBytes(bs) {
+		return .Ok(template)
 	}
+	let sb = StringBuilder.WithCapacity(bs.Len() + 16)
+	try InterpolateIntoInternal(template, .Some(params), false, 0, escapeMode, strict, sb)
 	.Ok(sb.Build())
 }
 
@@ -235,7 +341,7 @@ def Catalog {
 
 	/// Returns the registered canonical locale tags.
 	pub fun Locales(self) -> List[String] {
-		let out: List[String] = []
+		let out = List[String].WithCapacity(self.bundles.Len())
 		for k, _ in self.bundles {
 			out.Push(k)
 		}
@@ -248,49 +354,101 @@ def Catalog {
 		NegotiateLocale(acceptLanguage, self.Locales(), self.defaultLocale.Tag())
 	}
 
+	/// Walks `loc`'s BCP-47 fallback chain without allocating a `List[String]` or `<lang>-<script>` string.
+	fun LookupChainNoAlloc(self, loc: Locale, key: String) -> ?String {
+		if let .Some(b) = self.bundles.Get(loc.raw) {
+			if let .Some(v) = b.Get(key) {
+				return .Some(v)
+			}
+		}
+		if loc.script.Len() > 0 && loc.region.Len() > 0 {
+			// `<lang>-<script>` is a zero-copy prefix of `loc.raw` (`<lang>-<script>-<region>`).
+			let langScript = loc.raw.Slice(0, loc.language.Len() + 1 + loc.script.Len())
+			if let .Some(b) = self.bundles.Get(langScript) {
+				if let .Some(v) = b.Get(key) {
+					return .Some(v)
+				}
+			}
+			let langRegion = loc.language + "-" + loc.region
+			if let .Some(b) = self.bundles.Get(langRegion) {
+				if let .Some(v) = b.Get(key) {
+					return .Some(v)
+				}
+			}
+		}
+		if loc.language != loc.raw {
+			if let .Some(b) = self.bundles.Get(loc.language) {
+				if let .Some(v) = b.Get(key) {
+					return .Some(v)
+				}
+			}
+		}
+		.None
+	}
+
+	fun LookupParsed(self, loc: Locale, key: String) -> ?String {
+		if let .Some(v) = self.LookupChainNoAlloc(loc, key) {
+			return .Some(v)
+		}
+		if loc.raw != self.defaultLocale.raw {
+			return self.LookupChainNoAlloc(self.defaultLocale, key)
+		}
+		.None
+	}
+
 	/// Resolves `key` along `localeTag`'s BCP-47 fallback chain, then `defaultLocale`.
 	pub fun LookupRaw(self, localeTag: String, key: String) -> ?String ! I18nError {
 		let loc = try Locale.Parse(localeTag)
-		let chain = loc.FallbackChain()
-		var i: I64 = 0
-		for i < chain.Len() {
-			match self.bundles.Get(chain[i]) {
-				.Some(b) => {
-					if let .Some(v) = b.Get(key) {
-						return .Ok(.Some(v))
-					}
-				}
-				.None => {}
-			}
-			i += 1
-		}
-		// Fall back to defaultLocale chain if different.
-		if loc.Tag() != self.defaultLocale.Tag() {
-			let dChain = self.defaultLocale.FallbackChain()
-			i = 0
-			for i < dChain.Len() {
-				match self.bundles.Get(dChain[i]) {
-					.Some(b) => {
-						if let .Some(v) = b.Get(key) {
-							return .Ok(.Some(v))
-						}
-					}
-					.None => {}
-				}
-				i += 1
-			}
-		}
-		.Ok(.None)
+		.Ok(self.LookupParsed(loc, key))
 	}
 
 	/// Translates `key` for `localeTag` with no parameters.
 	pub fun T(self, localeTag: String, key: String) -> String ! I18nError {
-		self.TF(localeTag, key, [:])
+		let loc = try Locale.Parse(localeTag)
+		let tmpl = match self.LookupParsed(loc, key) {
+			.Some(v) => v
+			.None => {
+				if self.strict {
+					return .Err(I18nError.New(.MissingKey, "missing key '" + key + "' for locale " + localeTag))
+				}
+				return .Ok(key)
+			}
+		}
+		let bs = tmpl.Bytes()
+		if !HasBraceBytes(bs) {
+			return .Ok(tmpl)
+		}
+		let sb = StringBuilder.WithCapacity(bs.Len())
+		try InterpolateIntoInternal(tmpl, .None, false, 0, self.escapeMode, self.strict, sb)
+		.Ok(sb.Build())
+	}
+
+	/// Translates `key` for `localeTag` with named `{param}` interpolation, streaming directly into `sb`.
+	pub fun TFInto(
+		self,
+		localeTag: String,
+		key: String,
+		params: Map[String, String],
+		sb: StringBuilder,
+	) -> Unit ! I18nError {
+		let loc = try Locale.Parse(localeTag)
+		let tmpl = match self.LookupParsed(loc, key) {
+			.Some(v) => v
+			.None => {
+				if self.strict {
+					return .Err(I18nError.New(.MissingKey, "missing key '" + key + "' for locale " + localeTag))
+				}
+				sb.Append(key)
+				return .Ok(.())
+			}
+		}
+		InterpolateIntoInternal(tmpl, .Some(params), false, 0, self.escapeMode, self.strict, sb)
 	}
 
 	/// Translates `key` for `localeTag` with named `{param}` interpolation.
 	pub fun TF(self, localeTag: String, key: String, params: Map[String, String]) -> String ! I18nError {
-		let tmpl = match try self.LookupRaw(localeTag, key) {
+		let loc = try Locale.Parse(localeTag)
+		let tmpl = match self.LookupParsed(loc, key) {
 			.Some(v) => v
 			.None => {
 				if self.strict {
@@ -302,6 +460,39 @@ def Catalog {
 		Interpolate(tmpl, params, self.escapeMode, self.strict)
 	}
 
+	/// Translates a cardinal plural key (`<baseKey>.zero|one|two|few|many|other`), injecting `{count}` directly into `sb`.
+	pub fun TPluralInto(
+		self,
+		localeTag: String,
+		baseKey: String,
+		count: I64,
+		params: Map[String, String],
+		sb: StringBuilder,
+	) -> Unit ! I18nError {
+		let loc = try Locale.Parse(localeTag)
+		let cat = SelectCardinalPlural(loc.language, count)
+		let specificKey = baseKey + "." + cat.Key()
+		if let .Some(v) = self.LookupParsed(loc, specificKey) {
+			return InterpolateIntoInternal(v, .Some(params), true, count, self.escapeMode, self.strict, sb)
+		}
+		if cat != .Other {
+			let otherKey = baseKey + ".other"
+			if let .Some(v) = self.LookupParsed(loc, otherKey) {
+				return InterpolateIntoInternal(v, .Some(params), true, count, self.escapeMode, self.strict, sb)
+			}
+		}
+		match self.LookupParsed(loc, baseKey) {
+			.Some(v) => InterpolateIntoInternal(v, .Some(params), true, count, self.escapeMode, self.strict, sb)
+			.None => {
+				if self.strict {
+					return .Err(I18nError.New(.MissingKey, "missing key '" + baseKey + "' for locale " + localeTag))
+				}
+				sb.Append(baseKey)
+				.Ok(.())
+			}
+		}
+	}
+
 	/// Translates a cardinal plural key (`<baseKey>.zero|one|two|few|many|other`), injecting `{count}`.
 	pub fun TPlural(
 		self,
@@ -310,26 +501,41 @@ def Catalog {
 		count: I64,
 		params: Map[String, String],
 	) -> String ! I18nError {
+		let sb = StringBuilder.WithCapacity(baseKey.Len() + 32)
+		try self.TPluralInto(localeTag, baseKey, count, params, sb)
+		.Ok(sb.Build())
+	}
+
+	/// Translates an ordinal plural key (`<baseKey>.one|two|few|other`), injecting `{count}` directly into `sb`.
+	pub fun TOrdinalInto(
+		self,
+		localeTag: String,
+		baseKey: String,
+		count: I64,
+		params: Map[String, String],
+		sb: StringBuilder,
+	) -> Unit ! I18nError {
 		let loc = try Locale.Parse(localeTag)
-		let cat = SelectCardinalPlural(loc.language, count)
-		let effParams: Map[String, String] = [:]
-		for k, v in params {
-			effParams.Set(k, v)
-		}
-		if !effParams.Has("count") {
-			effParams.Set("count", count.ToString())
-		}
+		let cat = SelectOrdinalPlural(loc.language, count)
 		let specificKey = baseKey + "." + cat.Key()
-		match try self.LookupRaw(localeTag, specificKey) {
-			.Some(v) => return Interpolate(v, effParams, self.escapeMode, self.strict)
-			.None => {}
+		if let .Some(v) = self.LookupParsed(loc, specificKey) {
+			return InterpolateIntoInternal(v, .Some(params), true, count, self.escapeMode, self.strict, sb)
 		}
-		let otherKey = baseKey + ".other"
-		match try self.LookupRaw(localeTag, otherKey) {
-			.Some(v) => return Interpolate(v, effParams, self.escapeMode, self.strict)
-			.None => {}
+		let otherKey = if cat == .Other {
+			specificKey
+		} else {
+			baseKey + ".other"
 		}
-		self.TF(localeTag, baseKey, effParams)
+		if cat != .Other {
+			if let .Some(v) = self.LookupParsed(loc, otherKey) {
+				return InterpolateIntoInternal(v, .Some(params), true, count, self.escapeMode, self.strict, sb)
+			}
+		}
+		if self.strict {
+			return .Err(I18nError.New(.MissingKey, "missing key '" + otherKey + "' for locale " + localeTag))
+		}
+		sb.Append(otherKey)
+		.Ok(.())
 	}
 
 	/// Translates an ordinal plural key (`<baseKey>.one|two|few|other`), injecting `{count}`.
@@ -340,20 +546,8 @@ def Catalog {
 		count: I64,
 		params: Map[String, String],
 	) -> String ! I18nError {
-		let loc = try Locale.Parse(localeTag)
-		let cat = SelectOrdinalPlural(loc.language, count)
-		let effParams: Map[String, String] = [:]
-		for k, v in params {
-			effParams.Set(k, v)
-		}
-		if !effParams.Has("count") {
-			effParams.Set("count", count.ToString())
-		}
-		let specificKey = baseKey + "." + cat.Key()
-		match try self.LookupRaw(localeTag, specificKey) {
-			.Some(v) => return Interpolate(v, effParams, self.escapeMode, self.strict)
-			.None => {}
-		}
-		self.TF(localeTag, baseKey + ".other", effParams)
+		let sb = StringBuilder.WithCapacity(baseKey.Len() + 32)
+		try self.TOrdinalInto(localeTag, baseKey, count, params, sb)
+		.Ok(sb.Build())
 	}
 }

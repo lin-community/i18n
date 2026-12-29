@@ -44,23 +44,134 @@ pub struct Locale {
 	pub raw: String
 }
 
+@Inline
+@NoGC
 fun IsAsciiAlpha(b: U8) -> Bool {
 	(b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
 }
 
+@Inline
+@NoGC
 fun IsAsciiDigit(b: U8) -> Bool {
 	b >= b'0' && b <= b'9'
 }
 
+@Inline
+@NoGC
 fun IsAsciiAlnum(b: U8) -> Bool {
 	IsAsciiAlpha(b) || IsAsciiDigit(b)
 }
 
-fun AsciiLower(s: String) -> String {
-	let bs = s.Bytes()
-	let sb = StringBuilder.WithCapacity(bs.Len())
-	var i: I64 = 0
-	for i < bs.Len() {
+@Inline
+@NoGC
+fun IsAsciiSpace(b: U8) -> Bool {
+	b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
+}
+
+@Inline
+@NoGC
+fun AllAlphaSpan(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	if start >= end {
+		return false
+	}
+	var i = start
+	for i < end {
+		if !IsAsciiAlpha(bs[i]) {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun AllDigitSpan(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	if start >= end {
+		return false
+	}
+	var i = start
+	for i < end {
+		if !IsAsciiDigit(bs[i]) {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun AllAlnumSpan(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	if start >= end {
+		return false
+	}
+	var i = start
+	for i < end {
+		if !IsAsciiAlnum(bs[i]) {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun IsAlreadyLowerSpan(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	var i = start
+	for i < end {
+		let b = bs[i]
+		if b >= b'A' && b <= b'Z' {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun IsAlreadyUpperSpan(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	var i = start
+	for i < end {
+		let b = bs[i]
+		if b >= b'a' && b <= b'z' {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+@Inline
+@NoGC
+fun IsAlreadyTitleSpan(bs: Slice[U8], start: I64, end: I64) -> Bool {
+	if start >= end {
+		return true
+	}
+	let b0 = bs[start]
+	if b0 >= b'a' && b0 <= b'z' {
+		return false
+	}
+	var i = start + 1
+	for i < end {
+		let b = bs[i]
+		if b >= b'A' && b <= b'Z' {
+			return false
+		}
+		i += 1
+	}
+	true
+}
+
+fun AsciiLowerSpan(s: String, bs: Slice[U8], start: I64, end: I64) -> String {
+	if IsAlreadyLowerSpan(bs, start, end) {
+		return s.Slice(start, end)
+	}
+	let sb = StringBuilder.WithCapacity(end - start)
+	var i = start
+	for i < end {
 		let b = bs[i]
 		if b >= b'A' && b <= b'Z' {
 			sb.AppendByte(b + 32u8)
@@ -72,11 +183,13 @@ fun AsciiLower(s: String) -> String {
 	sb.Build()
 }
 
-fun AsciiUpper(s: String) -> String {
-	let bs = s.Bytes()
-	let sb = StringBuilder.WithCapacity(bs.Len())
-	var i: I64 = 0
-	for i < bs.Len() {
+fun AsciiUpperSpan(s: String, bs: Slice[U8], start: I64, end: I64) -> String {
+	if IsAlreadyUpperSpan(bs, start, end) {
+		return s.Slice(start, end)
+	}
+	let sb = StringBuilder.WithCapacity(end - start)
+	var i = start
+	for i < end {
 		let b = bs[i]
 		if b >= b'a' && b <= b'z' {
 			sb.AppendByte(b - 32u8)
@@ -88,15 +201,17 @@ fun AsciiUpper(s: String) -> String {
 	sb.Build()
 }
 
-fun AsciiTitle(s: String) -> String {
-	let bs = s.Bytes()
-	let sb = StringBuilder.WithCapacity(bs.Len())
-	var i: I64 = 0
-	for i < bs.Len() {
+fun AsciiTitleSpan(s: String, bs: Slice[U8], start: I64, end: I64) -> String {
+	if IsAlreadyTitleSpan(bs, start, end) {
+		return s.Slice(start, end)
+	}
+	let sb = StringBuilder.WithCapacity(end - start)
+	var i = start
+	for i < end {
 		let b = bs[i]
-		if i == 0 && b >= b'a' && b <= b'z' {
+		if i == start && b >= b'a' && b <= b'z' {
 			sb.AppendByte(b - 32u8)
-		} else if i > 0 && b >= b'A' && b <= b'Z' {
+		} else if i > start && b >= b'A' && b <= b'Z' {
 			sb.AppendByte(b + 32u8)
 		} else {
 			sb.AppendByte(b)
@@ -106,127 +221,126 @@ fun AsciiTitle(s: String) -> String {
 	sb.Build()
 }
 
-fun AllAlpha(s: String) -> Bool {
-	if s.Len() == 0 {
-		return false
-	}
-	let bs = s.Bytes()
-	var i: I64 = 0
-	for i < bs.Len() {
-		if !IsAsciiAlpha(bs[i]) {
-			return false
-		}
-		i += 1
-	}
-	true
-}
-
-fun AllDigit(s: String) -> Bool {
-	if s.Len() == 0 {
-		return false
-	}
-	let bs = s.Bytes()
-	var i: I64 = 0
-	for i < bs.Len() {
-		if !IsAsciiDigit(bs[i]) {
-			return false
-		}
-		i += 1
-	}
-	true
-}
-
-fun AllAlnum(s: String) -> Bool {
-	if s.Len() == 0 {
-		return false
-	}
-	let bs = s.Bytes()
-	var i: I64 = 0
-	for i < bs.Len() {
-		if !IsAsciiAlnum(bs[i]) {
-			return false
-		}
-		i += 1
-	}
-	true
-}
-
 def Locale {
 	/// Parses and canonicalizes a BCP-47 locale tag (accepts `-` or `_` separators).
+	/// Zero-allocation single-pass scan for canonical tags such as `"en"`, `"en-US"`, `"zh-Hans"`, and `"zh-Hans-CN"`.
 	pub fun Parse(input: String) -> Locale ! I18nError {
-		let trimmed = input.Trim()
-		if trimmed.Len() == 0 || trimmed.Len() > 64 {
+		let rawBs = input.Bytes()
+		var lo: I64 = 0
+		var hi: I64 = rawBs.Len()
+		for lo < hi && IsAsciiSpace(rawBs[lo]) {
+			lo += 1
+		}
+		for hi > lo && IsAsciiSpace(rawBs[hi - 1]) {
+			hi -= 1
+		}
+		let tLen = hi - lo
+		if tLen == 0 || tLen > 64 {
 			return .Err(I18nError.New(.InvalidLocale, "locale tag must be 1..=64 bytes"))
 		}
-		// Split on '-' or '_'.
-		let parts: List[String] = []
+		let trimmed = if lo == 0 && hi == rawBs.Len() {
+			input
+		} else {
+			input.Slice(lo, hi)
+		}
 		let bs = trimmed.Bytes()
-		var start: I64 = 0
-		var i: I64 = 0
-		for i <= bs.Len() {
-			if i == bs.Len() || bs[i] == b'-' || bs[i] == b'_' {
-				if i == start {
-					return .Err(I18nError.New(.InvalidLocale, "empty subtag in locale: " + trimmed))
-				}
-				parts.Push(String.FromBytes(bs[start..i]))
-				start = i + 1
-			}
-			i += 1
+
+		var hasUnderscore = false
+		var pos: I64 = 0
+
+		// Subtag 0: primary language (2..=3 ASCII letters).
+		let lStart: I64 = 0
+		for pos < tLen && bs[pos] != b'-' && bs[pos] != b'_' {
+			pos += 1
 		}
-		let lang = AsciiLower(parts[0])
-		if lang.Len() < 2 || lang.Len() > 3 || !AllAlpha(lang) {
-			return .Err(I18nError.New(.InvalidLocale, "invalid primary language subtag: " + parts[0]))
+		let lEnd = pos
+		if lEnd == lStart {
+			return .Err(I18nError.New(.InvalidLocale, "empty subtag in locale: " + trimmed))
 		}
+		let lLen = lEnd - lStart
+		if lLen < 2 || lLen > 3 || !AllAlphaSpan(bs, lStart, lEnd) {
+			return .Err(I18nError.New(.InvalidLocale, "invalid primary language subtag: " + trimmed.Slice(lStart, lEnd)))
+		}
+		let langCanonical = IsAlreadyLowerSpan(bs, lStart, lEnd)
+		let lang = AsciiLowerSpan(trimmed, bs, lStart, lEnd)
+
 		var script = ""
+		var scriptCanonical = true
 		var region = ""
-		var idx: I64 = 1
-		if idx < parts.Len() && parts[idx].Len() == 4 && AllAlpha(parts[idx]) {
-			script = AsciiTitle(parts[idx])
-			idx += 1
-		}
-		if idx < parts.Len() {
-			let p = parts[idx]
-			if (p.Len() == 2 && AllAlpha(p)) || (p.Len() == 3 && AllDigit(p)) {
-				region = AsciiUpper(p)
-				idx += 1
+		var regionCanonical = true
+		var hasTrailing = false
+
+		// Parse optional script (4 alpha), optional region (2 alpha or 3 digit), and validate trailing subtags.
+		var stage: I64 = 0 // 0 = expect script/region/trailing, 1 = expect region/trailing, 2 = trailing only
+		for pos < tLen {
+			if bs[pos] == b'_' {
+				hasUnderscore = true
+			}
+			pos += 1
+			let sStart = pos
+			for pos < tLen && bs[pos] != b'-' && bs[pos] != b'_' {
+				pos += 1
+			}
+			let sEnd = pos
+			let sLen = sEnd - sStart
+			if sLen == 0 {
+				return .Err(I18nError.New(.InvalidLocale, "empty subtag in locale: " + trimmed))
+			}
+			if stage == 0 && sLen == 4 && AllAlphaSpan(bs, sStart, sEnd) {
+				scriptCanonical = IsAlreadyTitleSpan(bs, sStart, sEnd)
+				script = AsciiTitleSpan(trimmed, bs, sStart, sEnd)
+				stage = 1
+			} else if stage <= 1 &&
+					((sLen == 2 && AllAlphaSpan(bs, sStart, sEnd)) || (sLen == 3 && AllDigitSpan(bs, sStart, sEnd))) {
+				regionCanonical = IsAlreadyUpperSpan(bs, sStart, sEnd)
+				region = AsciiUpperSpan(trimmed, bs, sStart, sEnd)
+				stage = 2
+			} else {
+				stage = 2
+				hasTrailing = true
+				if sLen < 1 || sLen > 8 || !AllAlnumSpan(bs, sStart, sEnd) {
+					return .Err(I18nError.New(.InvalidLocale, "invalid subtag: " + trimmed.Slice(sStart, sEnd)))
+				}
 			}
 		}
-		// Reject malformed trailing subtags (must be non-empty alnum 1..=8 chars).
-		for idx < parts.Len() {
-			let p = parts[idx]
-			if p.Len() < 1 || p.Len() > 8 || !AllAlnum(p) {
-				return .Err(I18nError.New(.InvalidLocale, "invalid subtag: " + p))
+
+		let raw = if !hasUnderscore && !hasTrailing && langCanonical && scriptCanonical && regionCanonical {
+			trimmed
+		} else {
+			let sb = StringBuilder.WithCapacity(lang.Len() + script.Len() + region.Len() + 2)
+			sb.Append(lang)
+			if script.Len() > 0 {
+				sb.AppendByte(b'-')
+				sb.Append(script)
 			}
-			idx += 1
-		}
-		let sb = StringBuilder.New()
-		sb.Append(lang)
-		if script.Len() > 0 {
-			sb.Append("-")
-			sb.Append(script)
-		}
-		if region.Len() > 0 {
-			sb.Append("-")
-			sb.Append(region)
+			if region.Len() > 0 {
+				sb.AppendByte(b'-')
+				sb.Append(region)
+			}
+			sb.Build()
 		}
 		.Ok(Locale{
 			language: lang
 			script: script
 			region: region
-			raw: sb.Build()
+			raw: raw
 		})
 	}
 
 	/// Returns the canonical BCP-47 tag (e.g. `"zh-Hans-CN"`).
+	@Inline
+	@NoGC
 	pub fun Tag(self) -> String {
 		self.raw
 	}
 
-	/// Computes the ordered BCP-47 fallback chain (e.g. `zh-Hans-CN` -> `zh-Hans` -> `zh`).
+	/// Computes the ordered BCP-47 fallback chain (e.g. `zh-Hans-CN` -> `zh-Hans` -> `zh-CN` -> `zh`).
 	pub fun FallbackChain(self) -> List[String] {
-		let out: List[String] = [self.raw]
+		let out = List[String].WithCapacity(4)
+		out.Push(self.raw)
 		if self.script.Len() > 0 && self.region.Len() > 0 {
-			out.Push(self.language + "-" + self.script)
+			// `self.raw` is `<lang>-<script>-<region>`, so `<lang>-<script>` is a zero-copy prefix slice!
+			out.Push(self.raw.Slice(0, self.language.Len() + 1 + self.script.Len()))
 			out.Push(self.language + "-" + self.region)
 		}
 		if self.language != self.raw {
@@ -248,6 +362,8 @@ pub enum PluralCategory {
 
 def PluralCategory {
 	/// Returns the lowercase CLDR suffix key (`"zero"`, `"one"`, `"two"`, `"few"`, `"many"`, `"other"`).
+	@Inline
+	@NoGC
 	pub fun Key(self) -> String {
 		match self {
 			.Zero => "zero"
@@ -271,27 +387,35 @@ pub struct LanguageRange {
 	pub isWildcard: Bool
 }
 
-fun ParseQualityValue(raw: String) -> ?F64 {
-	let s = raw.Trim()
-	let n = s.Len()
+@NoGC
+fun ParseQualitySpan(bs: Slice[U8], start: I64, end: I64) -> ?F64 {
+	var lo = start
+	var hi = end
+	for lo < hi && IsAsciiSpace(bs[lo]) {
+		lo += 1
+	}
+	for hi > lo && IsAsciiSpace(bs[hi - 1]) {
+		hi -= 1
+	}
+	let n = hi - lo
 	if n == 0 || n > 8 {
 		return .None
 	}
-	let first = s.ByteAt(0)
+	let first = bs[lo]
 	if first != b'0' && first != b'1' {
 		return .None
 	}
 	if n == 1 {
 		return .Some(if first == b'1' { 1.0 } else { 0.0 })
 	}
-	if s.ByteAt(1) != b'.' || n == 2 {
+	if bs[lo + 1] != b'.' || n == 2 {
 		return .None
 	}
 	var fracNum: F64 = 0.0
 	var fracScale: F64 = 1.0
-	var i: I64 = 2
-	for i < n {
-		let b = s.ByteAt(i)
+	var i = lo + 2
+	for i < hi {
+		let b = bs[i]
 		if b < b'0' || b > b'9' {
 			return .None
 		}
@@ -314,42 +438,84 @@ fun ParseQualityValue(raw: String) -> ?F64 {
 
 fun ParseAcceptLanguageEntries(header: String, includeZero: Bool) -> List[LanguageRange] {
 	let out: List[LanguageRange] = []
-	let trimmedAll = header.Trim()
-	if trimmedAll.Len() == 0 {
+	let rawBs = header.Bytes()
+	var hLo: I64 = 0
+	var hHi: I64 = rawBs.Len()
+	for hLo < hHi && IsAsciiSpace(rawBs[hLo]) {
+		hLo += 1
+	}
+	for hHi > hLo && IsAsciiSpace(rawBs[hHi - 1]) {
+		hHi -= 1
+	}
+	if hLo >= hHi {
 		return out
 	}
-	let bounded = if trimmedAll.Len() > MAX_ACCEPT_LANGUAGE_BYTES {
-		trimmedAll.Slice(0, MAX_ACCEPT_LANGUAGE_BYTES)
-	} else {
-		trimmedAll
+	if hHi - hLo > MAX_ACCEPT_LANGUAGE_BYTES {
+		hHi = hLo + MAX_ACCEPT_LANGUAGE_BYTES
 	}
-	let items = bounded.Split(",")
 	var itemCount: I64 = 0
-	for rawItem in items {
+	var pos = hLo
+	for pos < hHi {
 		if itemCount >= MAX_ACCEPT_LANGUAGE_ITEMS {
 			break
 		}
-		let item = rawItem.Trim()
-		if item.Len() == 0 {
+		var comma = pos
+		for comma < hHi && rawBs[comma] != b',' {
+			comma += 1
+		}
+		var iLo = pos
+		var iHi = comma
+		pos = if comma < hHi { comma + 1 } else { hHi }
+		for iLo < iHi && IsAsciiSpace(rawBs[iLo]) {
+			iLo += 1
+		}
+		for iHi > iLo && IsAsciiSpace(rawBs[iHi - 1]) {
+			iHi -= 1
+		}
+		if iLo >= iHi {
 			continue
 		}
 		itemCount += 1
-		let segs = item.Split(";")
-		let rawTag = segs[0].Trim()
-		if rawTag.Len() == 0 {
+		// First ';' separates tag from parameters.
+		var semi = iLo
+		for semi < iHi && rawBs[semi] != b';' {
+			semi += 1
+		}
+		var tagLo = iLo
+		var tagHi = semi
+		for tagLo < tagHi && IsAsciiSpace(rawBs[tagLo]) {
+			tagLo += 1
+		}
+		for tagHi > tagLo && IsAsciiSpace(rawBs[tagHi - 1]) {
+			tagHi -= 1
+		}
+		if tagLo >= tagHi {
 			continue
 		}
 		var q = 1.0
 		var qValid = true
-		var si: I64 = 1
-		for si < segs.Len() {
-			let param = segs[si].Trim()
-			if param.Len() >= 2 {
-				let p0 = param.ByteAt(0)
-				if (p0 == b'q' || p0 == b'Q') && param.Slice(1, param.Len()).Trim().StartsWith("=") {
-					let afterQ = param.Slice(1, param.Len()).Trim()
-					let qStr = afterQ.Slice(1, afterQ.Len()).Trim()
-					match ParseQualityValue(qStr) {
+		var pPos = if semi < iHi { semi + 1 } else { iHi }
+		for pPos < iHi {
+			var nextSemi = pPos
+			for nextSemi < iHi && rawBs[nextSemi] != b';' {
+				nextSemi += 1
+			}
+			var pLo = pPos
+			var pHi = nextSemi
+			pPos = if nextSemi < iHi { nextSemi + 1 } else { iHi }
+			for pLo < pHi && IsAsciiSpace(rawBs[pLo]) {
+				pLo += 1
+			}
+			for pHi > pLo && IsAsciiSpace(rawBs[pHi - 1]) {
+				pHi -= 1
+			}
+			if pHi - pLo >= 2 && (rawBs[pLo] == b'q' || rawBs[pLo] == b'Q') {
+				var eqPos = pLo + 1
+				for eqPos < pHi && IsAsciiSpace(rawBs[eqPos]) {
+					eqPos += 1
+				}
+				if eqPos < pHi && rawBs[eqPos] == b'=' {
+					match ParseQualitySpan(rawBs, eqPos + 1, pHi) {
 						.Some(v) => {
 							q = v
 						}
@@ -359,7 +525,6 @@ fun ParseAcceptLanguageEntries(header: String, includeZero: Bool) -> List[Langua
 					}
 				}
 			}
-			si += 1
 		}
 		if !qValid {
 			continue
@@ -367,11 +532,11 @@ fun ParseAcceptLanguageEntries(header: String, includeZero: Bool) -> List[Langua
 		if !includeZero && q <= 0.0 {
 			continue
 		}
-		if rawTag == "*" {
+		if tagHi - tagLo == 1 && rawBs[tagLo] == b'*' {
 			out.Push(LanguageRange{ tag: "*"; quality: q; isWildcard: true })
 			continue
 		}
-		match Locale.Parse(rawTag) {
+		match Locale.Parse(header.Slice(tagLo, tagHi)) {
 			.Ok(loc) => out.Push(LanguageRange{ tag: loc.Tag(); quality: q; isWildcard: false })
 			.Err(_) => {}
 		}
@@ -439,24 +604,32 @@ pub fun NegotiateLocale(acceptLanguage: String, supportedTags: List[String], def
 		.Ok(l) => l.Tag()
 		.Err(_) => defaultLocale
 	}
-	let supported: List[Locale] = []
-	for tag in supportedTags {
-		if let .Ok(l) = Locale.Parse(tag) {
+	let supported = List[Locale].WithCapacity(supportedTags.Len())
+	var ti: I64 = 0
+	for ti < supportedTags.Len() {
+		if let .Ok(l) = Locale.Parse(supportedTags[ti]) {
 			supported.Push(l)
 		}
+		ti += 1
 	}
 	if supported.Len() == 0 {
 		return fallback
 	}
 	let allEntries = ParseAcceptLanguageEntries(acceptLanguage, true)
 	let excluded: Map[String, Bool] = [:]
-	for e in allEntries {
+	var ei: I64 = 0
+	for ei < allEntries.Len() {
+		let e = allEntries[ei]
 		if e.quality <= 0.0 && !e.isWildcard {
 			excluded.Set(e.tag, true)
 		}
+		ei += 1
 	}
-	for e in allEntries {
+	ei = 0
+	for ei < allEntries.Len() {
+		let e = allEntries[ei]
 		if e.quality <= 0.0 {
+			ei += 1
 			continue
 		}
 		if e.isWildcard {
@@ -481,92 +654,119 @@ pub fun NegotiateLocale(acceptLanguage: String, supportedTags: List[String], def
 		if let .Some(matched) = MatchSupportedLocale(e.tag, supported, excluded) {
 			return matched
 		}
+		ei += 1
 	}
 	fallback
 }
 
+@Inline
+@NoGC
 fun AbsMod(nRaw: I64, m: I64) -> I64 {
 	let r = nRaw % m
 	if r < 0 { -r } else { r }
 }
 
-/// Evaluates CLDR cardinal plural rules for integer count `n` in `lang`.
+/// Packs a 2-letter ASCII language code (case-insensitive) into a `U16`, or `0` otherwise.
+@Inline
+@NoGC
+fun LangCode2(lang: String) -> U16 {
+	let bs = lang.Bytes()
+	if bs.Len() != 2 {
+		return 0u16
+	}
+	let b0 = bs[0]
+	let b1 = bs[1]
+	let c0 = if b0 >= b'A' && b0 <= b'Z' {
+		b0 + 32u8
+	} else {
+		b0
+	}
+	let c1 = if b1 >= b'A' && b1 <= b'Z' {
+		b1 + 32u8
+	} else {
+		b1
+	}
+	((c0 as U16) << 8u16) | (c1 as U16)
+}
+
+/// Evaluates CLDR cardinal plural rules for integer count `n` in `lang` with zero allocations.
 /// Covers `en`, `de`, `es`, `fr`, `zh`, `ja`, `ko`, `ru`, `pl`, `ar`, and default fallback.
+@NoGC
 pub fun SelectCardinalPlural(lang: String, nRaw: I64) -> PluralCategory {
 	let isZero = nRaw == 0
 	let isOne = nRaw == 1 || nRaw == -1
 	let isTwo = nRaw == 2 || nRaw == -2
-	let l = AsciiLower(lang)
-	if l == "zh" || l == "ja" || l == "ko" {
-		return .Other
+	let code = LangCode2(lang)
+	match code {
+		0x7A68u16 | 0x6A61u16 | 0x6B6Fu16 => .Other // zh, ja, ko
+		0x656Eu16 | 0x6465u16 | 0x6573u16 | 0x6974u16 | 0x7074u16 | 0x6E6Cu16 => {
+			// en, de, es, it, pt, nl
+			if isOne { .One } else { .Other }
+		}
+		0x6672u16 => {
+			// fr
+			if isZero || isOne { .One } else { .Other }
+		}
+		0x7275u16 | 0x756Bu16 => {
+			// ru, uk
+			let m10 = AbsMod(nRaw, 10)
+			let m100 = AbsMod(nRaw, 100)
+			if m10 == 1 && m100 != 11 {
+				return .One
+			}
+			if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) {
+				return .Few
+			}
+			if m10 == 0 || (m10 >= 5 && m10 <= 9) || (m100 >= 11 && m100 <= 14) {
+				return .Many
+			}
+			.Other
+		}
+		0x706Cu16 => {
+			// pl
+			if isOne {
+				return .One
+			}
+			let m10 = AbsMod(nRaw, 10)
+			let m100 = AbsMod(nRaw, 100)
+			if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) {
+				return .Few
+			}
+			if m10 == 0 || m10 == 1 || (m10 >= 5 && m10 <= 9) || (m100 >= 12 && m100 <= 14) {
+				return .Many
+			}
+			.Other
+		}
+		0x6172u16 => {
+			// ar
+			if isZero {
+				return .Zero
+			}
+			if isOne {
+				return .One
+			}
+			if isTwo {
+				return .Two
+			}
+			let m100 = AbsMod(nRaw, 100)
+			if m100 >= 3 && m100 <= 10 {
+				return .Few
+			}
+			if m100 >= 11 && m100 <= 99 {
+				return .Many
+			}
+			.Other
+		}
+		_ => if isOne { .One } else { .Other }
 	}
-	if l == "en" || l == "de" || l == "es" || l == "it" || l == "pt" || l == "nl" {
-		if isOne {
-			return .One
-		}
-		return .Other
-	}
-	if l == "fr" {
-		if isZero || isOne {
-			return .One
-		}
-		return .Other
-	}
-	if l == "ru" || l == "uk" {
-		let m10 = AbsMod(nRaw, 10)
-		let m100 = AbsMod(nRaw, 100)
-		if m10 == 1 && m100 != 11 {
-			return .One
-		}
-		if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) {
-			return .Few
-		}
-		if m10 == 0 || (m10 >= 5 && m10 <= 9) || (m100 >= 11 && m100 <= 14) {
-			return .Many
-		}
-		return .Other
-	}
-	if l == "pl" {
-		let m10 = AbsMod(nRaw, 10)
-		let m100 = AbsMod(nRaw, 100)
-		if isOne {
-			return .One
-		}
-		if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) {
-			return .Few
-		}
-		if (!isOne && (m10 == 0 || m10 == 1)) || (m10 >= 5 && m10 <= 9) || (m100 >= 12 && m100 <= 14) {
-			return .Many
-		}
-		return .Other
-	}
-	if l == "ar" {
-		let m100 = AbsMod(nRaw, 100)
-		if isZero {
-			return .Zero
-		}
-		if isOne {
-			return .One
-		}
-		if isTwo {
-			return .Two
-		}
-		if m100 >= 3 && m100 <= 10 {
-			return .Few
-		}
-		if m100 >= 11 && m100 <= 99 {
-			return .Many
-		}
-		return .Other
-	}
-	if isOne { .One } else { .Other }
 }
 
-/// Evaluates CLDR ordinal plural rules for integer count `n` in `lang` (e.g. `1st`, `2nd`, `3rd`, `4th`).
+/// Evaluates CLDR ordinal plural rules for integer count `n` in `lang` (e.g. `1st`, `2nd`, `3rd`, `4th`) with zero allocations.
+@NoGC
 pub fun SelectOrdinalPlural(lang: String, nRaw: I64) -> PluralCategory {
-	let isOne = nRaw == 1 || nRaw == -1
-	let l = AsciiLower(lang)
-	if l == "en" {
+	let code = LangCode2(lang)
+	if code == 0x656Eu16 {
+		// en
 		let m10 = AbsMod(nRaw, 10)
 		let m100 = AbsMod(nRaw, 100)
 		if m10 == 1 && m100 != 11 {
@@ -580,8 +780,9 @@ pub fun SelectOrdinalPlural(lang: String, nRaw: I64) -> PluralCategory {
 		}
 		return .Other
 	}
-	if l == "fr" {
-		if isOne {
+	if code == 0x6672u16 {
+		// fr
+		if nRaw == 1 || nRaw == -1 {
 			return .One
 		}
 		return .Other

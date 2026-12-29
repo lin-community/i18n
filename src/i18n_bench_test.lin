@@ -21,6 +21,41 @@ fun BenchI18nTranslateInterpolate(b: ^testing.Bench) {
 }
 
 @Bench
+fun BenchI18nTranslateInterpolateInto(b: ^testing.Bench) {
+	var cat = match Catalog.New("en") {
+		.Ok(c) => c
+		.Err(_) => return
+	}
+	_ = cat.LoadJson("zh-Hans", #"{"greet":"你好，{name}，你有 {count} 条消息"}"#)
+	let params: Map[String, String] = [:]
+	params.Set("name", "林")
+	params.Set("count", "3")
+	let sb = StringBuilder.WithCapacity(128)
+	b.Iter { =>
+		sb.Clear()
+		match cat.TFInto("zh-Hans-CN", "greet", params, sb) {
+			.Ok(_) => b.Keep(sb.Len())
+			.Err(_) => b.Keep(0)
+		}
+	}
+}
+
+@Bench
+fun BenchI18nTranslatePlain(b: ^testing.Bench) {
+	var cat = match Catalog.New("en") {
+		.Ok(c) => c
+		.Err(_) => return
+	}
+	_ = cat.LoadJson("zh-Hans", #"{"nav":{"home":"首页"}}"#)
+	b.Iter { =>
+		match cat.T("zh-Hans-CN", "nav.home") {
+			.Ok(s) => b.Keep(s.Len())
+			.Err(_) => b.Keep(0)
+		}
+	}
+}
+
+@Bench
 fun BenchI18nPluralSelect(b: ^testing.Bench) {
 	b.Iter { =>
 		var acc: I64 = 0

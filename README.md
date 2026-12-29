@@ -2,13 +2,13 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Pure-Lin internationalization library (`v0.1.0`, `Lin >= 0.22.0`) providing BCP-47 locale parsing and fallback chains, CLDR cardinal and ordinal plural rules, safe named `{param}` interpolation with optional HTML escaping and strict/fallback modes, and JSON / TOML / `BundleSource` (KV & `@Embed`-compatible) bundle loaders.
+Pure-Lin internationalization library (`v0.1.2`, `Lin >= 0.22.0`) providing zero-allocation BCP-47 locale parsing & fallback chains, HTTP `Accept-Language` negotiation, zero-allocation CLDR cardinal/ordinal plural rules, safe named `{param}` interpolation (`Interpolate`/`InterpolateInto`, `Catalog.TF`/`TFInto`/`TPluralInto`/`TOrdinalInto`) with optional HTML escaping and strict/fallback modes, and JSON / TOML / `BundleSource` (KV & `@Embed`-compatible) bundle loaders.
 
 ## Features
 
-- **BCP-47 Locale Parsing & Fallback Chains**: `Locale.Parse` normalizes tags such as `"zh_hans_cn"` to `"zh-Hans-CN"` and builds ordered fallback chains (`["zh-Hans-CN", "zh-Hans", "zh-CN", "zh"]`).
-- **CLDR Cardinal & Ordinal Plurals**: `SelectCardinalPlural` and `SelectOrdinalPlural` return `PluralCategory` (`Zero`, `One`, `Two`, `Few`, `Many`, `Other`) across `en`, `zh`, `ja`, `ko`, `fr`, `de`, `es`, `ru`, `pl`, `ar`, and default fallback.
-- **Safe Named Interpolation**: `Interpolate` and `Catalog.TF` substitute `{param}` placeholders with `EscapeMode.Html` (`EscapeHtml` escapes `&`, `<`, `>`, `"`, `'`) or `EscapeMode.None`, plus configurable strict mode (`SetStrict`) for missing keys/parameters.
+- **BCP-47 Locale Parsing, Fallback Chains & Negotiation**: `Locale.Parse` normalizes tags such as `"zh_hans_cn"` to `"zh-Hans-CN"` (zero-allocation for canonical tags), builds ordered fallback chains (`["zh-Hans-CN", "zh-Hans", "zh-CN", "zh"]`), and `ParseAcceptLanguage` / `NegotiateLocale` / `Catalog.Negotiate` implement RFC 9110 `Accept-Language` negotiation with DoS ceilings.
+- **Zero-Allocation CLDR Cardinal & Ordinal Plurals**: `SelectCardinalPlural` and `SelectOrdinalPlural` return `PluralCategory` (`Zero`, `One`, `Two`, `Few`, `Many`, `Other`) across `en`, `zh`, `ja`, `ko`, `fr`, `de`, `es`, `ru`, `pl`, `ar`, and default fallback with `0 B / 0 allocs`.
+- **Safe Named Interpolation & Zero-Alloc `*Into` APIs**: `Interpolate` / `InterpolateInto`, `EscapeHtml` / `EscapeHtmlInto`, and `Catalog.TF` / `TFInto` / `TPlural` / `TPluralInto` / `TOrdinal` / `TOrdinalInto` substitute `{param}` placeholders in a single pass (immune to recursive placeholder bombs) with optional HTML escaping and configurable strict mode (`SetStrict`).
 - **Flexible Bundle Loaders**: Load message catalogs via `LoadJson`, `LoadToml` (powered by `lin-community/toml`), `AddMessages`, or any custom `BundleSource` trait implementation (KV stores, in-memory maps, or `@Embed` assets).
 
 ## Installation
@@ -17,7 +17,7 @@ Add `i18n` to your `lin.toml` (requires `lin = ">=0.22.0"`):
 
 ```toml
 [dependencies]
-"lin-community/i18n" = ">=0.1.0"
+"lin-community/i18n" = ">=0.1.2"
 ```
 
 ## Quick Start
@@ -46,12 +46,14 @@ let plural = try catalog.TPlural("en-US", "items", 3, [:])
 
 ## Benchmarks
 
-Verified on `Lin 0.22.0-dev` snapshot (native, commit `75f3b40`):
+Measured with the official `Lin 0.22.0-rc.1` toolchain (`lin bench --opt speed --samples 5 --time 200ms`) on `aarch64-macos`:
 
-| Benchmark | Time | Memory / Allocs |
-| --- | --- | --- |
-| `BenchI18nTranslateInterpolate` | `3.4 us` | `639 B`, `21 allocs` |
-| `BenchI18nPluralSelect` | `419.7 ns` | `96 B`, `3 allocs` |
+| Benchmark | `0.1.1` Median | `0.1.2` Median | Speedup | `0.1.2` B/op | `0.1.2` allocs/op |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BenchI18nTranslateInterpolate` | 2.6 us (644 B / 21a) | 826.4 ns | **3.15×** | 97 B | 2 |
+| `BenchI18nTranslateInterpolateInto` (`TFInto`, reusable `StringBuilder`) | — | 585.3 ns | **4.44×** | 0 B | 0 |
+| `BenchI18nTranslatePlain` (`T`, BCP-47 fallback lookup) | — | 338.3 ns | — | 0 B | 0 |
+| `BenchI18nPluralSelect` | 421.1 ns (95 B / 3a) | 65.7 ns | **6.41×** | 0 B | 0 |
 
 ## Cross-Target Support & Scope
 

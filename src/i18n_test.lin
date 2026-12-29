@@ -285,3 +285,94 @@ fun TestSafeInterpolationNoRecursionBombUtf8EmojiAndI64MinPlural(t: ^testing.Tes
 	t.Equal(SelectCardinalPlural("ar", minI64).Key(), "few")
 	t.Equal(SelectOrdinalPlural("en", minI64).Key(), "other")
 }
+
+@Test
+fun TestIntoApisParityLocaleEdgeCasesAndPluralCaseInsensitivity(t: ^testing.Test) {
+	// Locale edge cases: trailing subtags, numeric region, trailing/leading separators, oversized tags.
+	let tr = match Locale.Parse("en-US-x-private") {
+		.Ok(l) => l
+		.Err(e) => {
+			t.Fail("en-US-x-private failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(tr.Tag(), "en-US")
+	let latam = match Locale.Parse("es_419") {
+		.Ok(l) => l
+		.Err(e) => {
+			t.Fail("es_419 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(latam.Tag(), "es-419")
+	for bad in ["", "-en", "en-", "en--US", "en-123456789", "e", "engl"] {
+		match Locale.Parse(bad) {
+			.Ok(_) => t.Fail("expected InvalidLocale for '" + bad + "'")
+			.Err(e) => t.Equal(e.kind, I18nErrorKind.InvalidLocale)
+		}
+	}
+
+	// Case-insensitive CLDR plural selection.
+	t.Equal(SelectCardinalPlural("RU", 23).Key(), "few")
+	t.Equal(SelectCardinalPlural("Ar", 0).Key(), "zero")
+	t.Equal(SelectCardinalPlural("Ar", 2).Key(), "two")
+	t.Equal(SelectCardinalPlural("FR", 0).Key(), "one")
+	t.Equal(SelectCardinalPlural("PL", 12).Key(), "many")
+	t.Equal(SelectOrdinalPlural("EN", 22).Key(), "two")
+	t.Equal(SelectOrdinalPlural("FR", 1).Key(), "one")
+
+	// EscapeHtmlInto & InterpolateInto parity + prefix preservation.
+	let sb = StringBuilder.WithCapacity(64)
+	sb.Append("PRE:")
+	EscapeHtmlInto("a&b<c>d\"e'f", sb)
+	t.Equal(sb.Build(), "PRE:" + EscapeHtml("a&b<c>d\"e'f"))
+	t.Equal(EscapeHtml("plain-ascii"), "plain-ascii")
+
+	let params: Map[String, String] = ["name": "<b>Lin</b>", "n": "7"]
+	sb.Clear()
+	sb.Append(">>")
+	match InterpolateInto("Hi { name }, #{{n}}={n}!", params, .Html, true, sb) {
+		.Ok(_) => t.Equal(sb.Build(), ">>Hi &lt;b&gt;Lin&lt;/b&gt;, #{n}=7!")
+		.Err(e) => t.Fail("InterpolateInto failed: " + e.ToString())
+	}
+
+	// Catalog TFInto, TPluralInto, TOrdinalInto parity & explicit count override.
+	var cat = match Catalog.New("en") {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	_ = cat.AddMessages("en", [
+		"greet": "Hello {name}!",
+		"items.one": "{count} item for {name}",
+		"items.other": "{count} items for {name}",
+		"rank.one": "{count}st",
+		"rank.two": "{count}nd",
+		"rank.few": "{count}rd",
+		"rank.other": "{count}th",
+	])
+	cat.SetEscapeMode(.Html)
+
+	sb.Clear()
+	match cat.TFInto("en-US", "greet", params, sb) {
+		.Ok(_) => t.Equal(sb.Build(), "Hello &lt;b&gt;Lin&lt;/b&gt;!")
+		.Err(e) => t.Fail("TFInto failed: " + e.ToString())
+	}
+	sb.Clear()
+	match cat.TPluralInto("en-US", "items", 1, params, sb) {
+		.Ok(_) => t.Equal(sb.Build(), "1 item for &lt;b&gt;Lin&lt;/b&gt;")
+		.Err(e) => t.Fail("TPluralInto 1 failed: " + e.ToString())
+	}
+	sb.Clear()
+	match cat.TPluralInto("en-US", "items", 5, ["name": "Ada", "count": "FIVE"], sb) {
+		.Ok(_) => t.Equal(sb.Build(), "FIVE items for Ada", "explicit count param takes precedence")
+		.Err(e) => t.Fail("TPluralInto explicit count failed: " + e.ToString())
+	}
+	sb.Clear()
+	match cat.TOrdinalInto("en-US", "rank", 22, [:], sb) {
+		.Ok(_) => t.Equal(sb.Build(), "22nd")
+		.Err(e) => t.Fail("TOrdinalInto failed: " + e.ToString())
+	}
+}

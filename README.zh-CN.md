@@ -2,13 +2,13 @@
 
 [English](README.md) | 简体中文
 
-纯 Lin 国际化（i18n）库（`v0.1.0`，`Lin >= 0.22.0`）：支持 BCP-47 语言标签解析与回退链、CLDR 基数/序数复数规则、支持可选 HTML 转义与严格/回退模式的安全命名 `{param}` 插值，以及 JSON / TOML / `BundleSource`（兼容 KV 与 `@Embed`）资源包加载。
+纯 Lin 国际化（i18n）库（`v0.1.2`，`Lin >= 0.22.0`）：支持零分配 BCP-47 语言标签解析与回退链、HTTP `Accept-Language` 语言协商、零分配 CLDR 基数/序数复数规则、安全命名 `{param}` 插值（`Interpolate`/`InterpolateInto`、`Catalog.TF`/`TFInto`/`TPluralInto`/`TOrdinalInto`，支持可选 HTML 转义与严格/回退模式），以及 JSON / TOML / `BundleSource`（兼容 KV 与 `@Embed`）资源包加载。
 
 ## 核心特性
 
-- **BCP-47 语言标签解析与回退链**：`Locale.Parse` 可将 `"zh_hans_cn"` 等输入规范化为 `"zh-Hans-CN"`，并生成有序回退链（`["zh-Hans-CN", "zh-Hans", "zh-CN", "zh"]`）。
-- **CLDR 基数与序数复数规则**：`SelectCardinalPlural` 与 `SelectOrdinalPlural` 返回 `PluralCategory`（`Zero`、`One`、`Two`、`Few`、`Many`、`Other`），覆盖 `en`、`zh`、`ja`、`ko`、`fr`、`de`、`es`、`ru`、`pl`、`ar` 及默认回退规则。
-- **安全命名插值**：`Interpolate` 与 `Catalog.TF` 支持 `{param}` 占位符替换，提供 `EscapeMode.Html`（`EscapeHtml` 转义 `&`、`<`、`>`、`"`、`'`）与 `EscapeMode.None`，并可通过 `SetStrict` 切换缺键/缺参严格报错模式。
+- **BCP-47 语言标签解析、回退链与语言协商**：`Locale.Parse` 可将 `"zh_hans_cn"` 等输入规范化为 `"zh-Hans-CN"`（规范标签零分配）并生成有序回退链（`["zh-Hans-CN", "zh-Hans", "zh-CN", "zh"]`）；`ParseAcceptLanguage` / `NegotiateLocale` / `Catalog.Negotiate` 实现带 DoS 上限保护的 RFC 9110 `Accept-Language` 协商。
+- **零分配 CLDR 基数与序数复数规则**：`SelectCardinalPlural` 与 `SelectOrdinalPlural` 返回 `PluralCategory`（`Zero`、`One`、`Two`、`Few`、`Many`、`Other`），覆盖 `en`、`zh`、`ja`、`ko`、`fr`、`de`、`es`、`ru`、`pl`、`ar` 及默认回退规则，达到 `0 B / 0 allocs`。
+- **安全命名插值与零分配 `*Into` API**：`Interpolate` / `InterpolateInto`、`EscapeHtml` / `EscapeHtmlInto` 与 `Catalog.TF` / `TFInto` / `TPlural` / `TPluralInto` / `TOrdinal` / `TOrdinalInto` 采用单遍替换（免疫递归占位符炸弹），支持可选 HTML 转义与严格模式（`SetStrict`）。
 - **多种资源包加载方式**：支持 `LoadJson`、`LoadToml`（复用 `lin-community/toml`）、`AddMessages`，以及自定义 `BundleSource` Trait 实现（对接 KV 存储、内存字典或 `@Embed` 静态资源）。
 
 ## 安装
@@ -17,7 +17,7 @@
 
 ```toml
 [dependencies]
-"lin-community/i18n" = ">=0.1.0"
+"lin-community/i18n" = ">=0.1.2"
 ```
 
 ## 快速上手
@@ -46,12 +46,14 @@ let plural = try catalog.TPlural("en-US", "items", 3, [:])
 
 ## 基准测试
 
-在 `Lin 0.22.0-dev` 快照（native，commit `75f3b40`）上实测：
+测于官方 `Lin 0.22.0-rc.1`（`aarch64-macos`，`lin bench --opt speed --samples 5 --time 200ms`）：
 
-| 基准项 | 耗时 | 内存 / 分配次数 |
-| --- | --- | --- |
-| `BenchI18nTranslateInterpolate` | `3.4 us` | `639 B`，`21 allocs` |
-| `BenchI18nPluralSelect` | `419.7 ns` | `96 B`，`3 allocs` |
+| 基准项 | `0.1.1` 中位数 | `0.1.2` 中位数 | 加速比 | `0.1.2` B/op | `0.1.2` allocs/op |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `BenchI18nTranslateInterpolate` | 2.6 us (644 B / 21a) | 826.4 ns | **3.15×** | 97 B | 2 |
+| `BenchI18nTranslateInterpolateInto`（`TFInto`，复用 `StringBuilder`） | — | 585.3 ns | **4.44×** | 0 B | 0 |
+| `BenchI18nTranslatePlain`（`T`，BCP-47 回退查找） | — | 338.3 ns | — | 0 B | 0 |
+| `BenchI18nPluralSelect` | 421.1 ns (95 B / 3a) | 65.7 ns | **6.41×** | 0 B | 0 |
 
 ## 跨目标支持与说明
 
