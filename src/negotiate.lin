@@ -1,0 +1,292 @@
+//! HTTP `Accept-Language` header parsing and locale negotiation (RFC 9110 §12.5.4).
+
+/// Hard DoS ceilings for untrusted HTTP `Accept-Language` header parsing.
+pub const MAX_ACCEPT_LANGUAGE_BYTES: I64 = 4096
+pub const MAX_ACCEPT_LANGUAGE_ITEMS: I64 = 64
+
+/// Single parsed entry from an HTTP `Accept-Language` header (RFC 9110 §12.5.4).
+pub struct LanguageRange {
+	pub tag: String
+	pub quality: F64
+	pub isWildcard: Bool
+}
+
+@NoGC
+fun ParseQualitySpan(bs: Slice[U8], start: I64, end: I64) -> ?F64 {
+	var lo = start
+	var hi = end
+	for lo < hi && IsAsciiSpace(bs[lo]) {
+		lo += 1
+	}
+	for hi > lo && IsAsciiSpace(bs[hi - 1]) {
+		hi -= 1
+	}
+	let n = hi - lo
+	if n == 0 || n > 8 {
+		return .None
+	}
+	let first = bs[lo]
+	if first != b'0' && first != b'1' {
+		return .None
+	}
+	if n == 1 {
+		return .Some(if first == b'1' { 1.0 } else { 0.0 })
+	}
+	if bs[lo + 1] != b'.' || n == 2 {
+		return .None
+	}
+	var fracNum: F64 = 0.0
+	var fracScale: F64 = 1.0
+	var i = lo + 2
+	for i < hi {
+		let b = bs[i]
+		if b < b'0' || b > b'9' {
+			return .None
+		}
+		if first == b'1' && b != b'0' {
+			return .None
+		}
+		fracNum = fracNum * 10.0 + (b - b'0') as I64 as F64
+		fracScale = fracScale * 10.0
+		i += 1
+	}
+	if first == b'1' {
+		return .Some(1.0)
+	}
+	let val = fracNum / fracScale
+	if val < 0.0 || val > 1.0 {
+		return .None
+	}
+	.Some(val)
+}
+
+@NoGC
+fun ParseRangeParamsQuality(bs: Slice[U8], start: I64, end: I64) -> ?F64 {
+	var q = 1.0
+	var pPos = start
+	for pPos < end {
+		var nextSemi = pPos
+		for nextSemi < end && bs[nextSemi] != b';' {
+			nextSemi += 1
+		}
+		var pLo = pPos
+		var pHi = nextSemi
+		pPos = if nextSemi < end { nextSemi + 1 } else { end }
+		for pLo < pHi && IsAsciiSpace(bs[pLo]) {
+			pLo += 1
+		}
+		for pHi > pLo && IsAsciiSpace(bs[pHi - 1]) {
+			pHi -= 1
+		}
+		if pHi - pLo < 2 || (bs[pLo] != b'q' && bs[pLo] != b'Q') {
+			continue
+		}
+		var eqPos = pLo + 1
+		for eqPos < pHi && IsAsciiSpace(bs[eqPos]) {
+			eqPos += 1
+		}
+		if eqPos >= pHi || bs[eqPos] != b'=' {
+			continue
+		}
+		match ParseQualitySpan(bs, eqPos + 1, pHi) {
+			.Some(v) => {
+				q = v
+			}
+			.None => return .None
+		}
+	}
+	.Some(q)
+}
+
+fun ParseAcceptLanguageEntries(header: String, includeZero: Bool) -> List[LanguageRange] {
+	let out: List[LanguageRange] = []
+	let rawBs = header.Bytes()
+	var hLo: I64 = 0
+	var hHi: I64 = rawBs.Len()
+	for hLo < hHi && IsAsciiSpace(rawBs[hLo]) {
+		hLo += 1
+	}
+	for hHi > hLo && IsAsciiSpace(rawBs[hHi - 1]) {
+		hHi -= 1
+	}
+	if hLo >= hHi {
+		return out
+	}
+	if hHi - hLo > MAX_ACCEPT_LANGUAGE_BYTES {
+		hHi = hLo + MAX_ACCEPT_LANGUAGE_BYTES
+	}
+	var itemCount: I64 = 0
+	var pos = hLo
+	for pos < hHi {
+		if itemCount >= MAX_ACCEPT_LANGUAGE_ITEMS {
+			break
+		}
+		var comma = pos
+		for comma < hHi && rawBs[comma] != b',' {
+			comma += 1
+		}
+		var iLo = pos
+		var iHi = comma
+		pos = if comma < hHi { comma + 1 } else { hHi }
+		for iLo < iHi && IsAsciiSpace(rawBs[iLo]) {
+			iLo += 1
+		}
+		for iHi > iLo && IsAsciiSpace(rawBs[iHi - 1]) {
+			iHi -= 1
+		}
+		if iLo >= iHi {
+			continue
+		}
+		itemCount += 1
+		var semi = iLo
+		for semi < iHi && rawBs[semi] != b';' {
+			semi += 1
+		}
+		var tagLo = iLo
+		var tagHi = semi
+		for tagLo < tagHi && IsAsciiSpace(rawBs[tagLo]) {
+			tagLo += 1
+		}
+		for tagHi > tagLo && IsAsciiSpace(rawBs[tagHi - 1]) {
+			tagHi -= 1
+		}
+		if tagLo >= tagHi {
+			continue
+		}
+		let paramStart = if semi < iHi { semi + 1 } else { iHi }
+		let q = match ParseRangeParamsQuality(rawBs, paramStart, iHi) {
+			.Some(v) => v
+			.None => continue
+		}
+		if !includeZero && q <= 0.0 {
+			continue
+		}
+		if tagHi - tagLo == 1 && rawBs[tagLo] == b'*' {
+			out.Push(LanguageRange{ tag: "*"; quality: q; isWildcard: true })
+			continue
+		}
+		match Locale.Parse(header.Slice(tagLo, tagHi)) {
+			.Ok(loc) => out.Push(LanguageRange{ tag: loc.Tag(); quality: q; isWildcard: false })
+			.Err(_) => {}
+		}
+	}
+	// Stable insertion sort descending by quality (tie-breaking preserves original header order).
+	var i: I64 = 1
+	for i < out.Len() {
+		let cur = out[i]
+		var j = i - 1
+		for j >= 0 && out[j].quality < cur.quality {
+			out[j + 1] = out[j]
+			j -= 1
+		}
+		out[j + 1] = cur
+		i += 1
+	}
+	out
+}
+
+/// Parses an HTTP `Accept-Language` header (RFC 9110 §12.5.4) into canonical BCP-47 ranges
+/// sorted descending by `q=` quality (stable tie-breaking), bounded against header DoS,
+/// dropping malformed tags, invalid `q` bounds (`<0`, `>1`, `NaN`), and `q=0` entries.
+pub fun ParseAcceptLanguage(header: String) -> List[LanguageRange] {
+	ParseAcceptLanguageEntries(header, false)
+}
+
+fun MatchSupportedLocale(candidateTag: String, supported: List[Locale], excluded: Map[String, Bool]) -> ?String {
+	let loc = match Locale.Parse(candidateTag) {
+		.Ok(l) => l
+		.Err(_) => return .None
+	}
+	// 1. Exact and hierarchical fallback match (e.g. zh-Hans-CN -> zh-Hans -> zh-CN -> zh).
+	let chain = loc.FallbackChain()
+	var ci: I64 = 0
+	for ci < chain.Len() {
+		let want = chain[ci]
+		var si: I64 = 0
+		for si < supported.Len() {
+			let sTag = supported[si].Tag()
+			if sTag == want && !excluded.Has(sTag) {
+				return .Some(sTag)
+			}
+			si += 1
+		}
+		ci += 1
+	}
+	// 2. Primary-language prefix match when caller requested bare language (e.g. "en" matches "en-US").
+	var si: I64 = 0
+	for si < supported.Len() {
+		let sup = supported[si]
+		if sup.language == loc.language && !excluded.Has(sup.Tag()) {
+			if loc.script.Len() == 0 || sup.script == loc.script {
+				return .Some(sup.Tag())
+			}
+		}
+		si += 1
+	}
+	.None
+}
+
+fun SelectWildcardLocale(supported: List[Locale], excluded: Map[String, Bool], fallback: String) -> String {
+	var si: I64 = 0
+	for si < supported.Len() {
+		if supported[si].Tag() == fallback && !excluded.Has(fallback) {
+			return fallback
+		}
+		si += 1
+	}
+	si = 0
+	for si < supported.Len() {
+		let st = supported[si].Tag()
+		if !excluded.Has(st) {
+			return st
+		}
+		si += 1
+	}
+	fallback
+}
+
+/// Negotiates the best supported locale for an HTTP `Accept-Language` header with BCP-47
+/// hierarchical fallback, `q=` sorting, tie-breaking, wildcard `*`, and `q=0` exclusion.
+pub fun NegotiateLocale(acceptLanguage: String, supportedTags: List[String], defaultLocale: String) -> String {
+	let fallback = match Locale.Parse(defaultLocale) {
+		.Ok(l) => l.Tag()
+		.Err(_) => defaultLocale
+	}
+	let supported = List[Locale].WithCapacity(supportedTags.Len())
+	var ti: I64 = 0
+	for ti < supportedTags.Len() {
+		if let .Ok(l) = Locale.Parse(supportedTags[ti]) {
+			supported.Push(l)
+		}
+		ti += 1
+	}
+	if supported.Len() == 0 {
+		return fallback
+	}
+	let allEntries = ParseAcceptLanguageEntries(acceptLanguage, true)
+	let excluded: Map[String, Bool] = [:]
+	var ei: I64 = 0
+	for ei < allEntries.Len() {
+		let e = allEntries[ei]
+		if e.quality <= 0.0 && !e.isWildcard {
+			excluded.Set(e.tag, true)
+		}
+		ei += 1
+	}
+	ei = 0
+	for ei < allEntries.Len() {
+		let e = allEntries[ei]
+		if e.quality <= 0.0 {
+			ei += 1
+			continue
+		}
+		if e.isWildcard {
+			return SelectWildcardLocale(supported, excluded, fallback)
+		}
+		if let .Some(matched) = MatchSupportedLocale(e.tag, supported, excluded) {
+			return matched
+		}
+		ei += 1
+	}
+	fallback
+}

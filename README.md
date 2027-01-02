@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Pure-Lin internationalization library (`v0.1.2`, `Lin >= 0.22.0`) providing zero-allocation BCP-47 locale parsing & fallback chains, HTTP `Accept-Language` negotiation, zero-allocation CLDR cardinal/ordinal plural rules, safe named `{param}` interpolation (`Interpolate`/`InterpolateInto`, `Catalog.TF`/`TFInto`/`TPluralInto`/`TOrdinalInto`) with optional HTML escaping and strict/fallback modes, and JSON / TOML / `BundleSource` (KV & `@Embed`-compatible) bundle loaders.
+Pure-Lin internationalization library (`v0.1.4`, `Lin >= 0.22.0`) providing zero-allocation BCP-47 locale parsing & fallback chains, HTTP `Accept-Language` negotiation, zero-allocation CLDR cardinal/ordinal plural rules, safe named `{param}` interpolation (`Interpolate`/`InterpolateInto`, `Catalog.TF`/`TFInto`/`TPluralInto`/`TOrdinalInto`) with optional HTML escaping and strict/fallback modes, and JSON / TOML / `BundleSource` (KV & `@Embed`-compatible) bundle loaders.
 
 ## Features
 
@@ -17,7 +17,7 @@ Add `i18n` to your `lin.toml` (requires `lin = ">=0.22.0"`):
 
 ```toml
 [dependencies]
-"lin-community/i18n" = ">=0.1.2"
+"lin-community/i18n" = ">=0.1.4"
 ```
 
 ## Quick Start
@@ -46,14 +46,14 @@ let plural = try catalog.TPlural("en-US", "items", 3, [:])
 
 ## Benchmarks
 
-Measured with the official `Lin 0.22.0-rc.1` toolchain (`lin bench --opt speed --samples 5 --time 200ms`) on `aarch64-macos`:
+Measured with the official `Lin 0.22.0` toolchain (`lin bench --opt speed --samples 3 --time 100ms`) on `aarch64-macos`:
 
-| Benchmark | `0.1.1` Median | `0.1.2` Median | Speedup | `0.1.2` B/op | `0.1.2` allocs/op |
+| Benchmark | `0.1.1` Median | `0.1.4` Median | Speedup | `0.1.4` B/op | `0.1.4` allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `BenchI18nTranslateInterpolate` | 2.6 us (644 B / 21a) | 826.4 ns | **3.15×** | 97 B | 2 |
-| `BenchI18nTranslateInterpolateInto` (`TFInto`, reusable `StringBuilder`) | — | 585.3 ns | **4.44×** | 0 B | 0 |
-| `BenchI18nTranslatePlain` (`T`, BCP-47 fallback lookup) | — | 338.3 ns | — | 0 B | 0 |
-| `BenchI18nPluralSelect` | 421.1 ns (95 B / 3a) | 65.7 ns | **6.41×** | 0 B | 0 |
+| `BenchI18nTranslateInterpolate` | 2.6 us (644 B / 21a) | 804.8 ns | **3.23×** | 96 B | 2 |
+| `BenchI18nTranslateInterpolateInto` (`TFInto`, reusable `StringBuilder`) | — | 591.0 ns | **4.40×** | 0 B | 0 |
+| `BenchI18nTranslatePlain` (`T`, BCP-47 fallback lookup) | — | 281.6 ns | — | 0 B | 0 |
+| `BenchI18nPluralSelect` | 421.1 ns (95 B / 3a) | 66.8 ns | **6.30×** | 0 B | 0 |
 
 ## Cross-Target Support & Scope
 

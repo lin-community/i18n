@@ -1,0 +1,148 @@
+//! Zero-allocation CLDR cardinal and ordinal plural rules.
+
+/// CLDR plural category identifiers.
+pub enum PluralCategory {
+	Zero
+	One
+	Two
+	Few
+	Many
+	Other
+}
+
+def PluralCategory {
+	/// Returns the lowercase CLDR suffix key (`"zero"`, `"one"`, `"two"`, `"few"`, `"many"`, `"other"`).
+	@Inline
+	@NoGC
+	pub fun Key(self) -> String {
+		match self {
+			.Zero => "zero"
+			.One => "one"
+			.Two => "two"
+			.Few => "few"
+			.Many => "many"
+			.Other => "other"
+		}
+	}
+}
+
+@Inline
+@NoGC
+fun AbsMod(nRaw: I64, m: I64) -> I64 {
+	let r = nRaw % m
+	if r < 0 { -r } else { r }
+}
+
+/// Packs a 2-letter ASCII language code (case-insensitive) into a `U16`, or `0` otherwise.
+@Inline
+@NoGC
+fun LangCode2(lang: String) -> U16 {
+	let bs = lang.Bytes()
+	if bs.Len() != 2 {
+		return 0u16
+	}
+	let c0 = bs[0] | 0x20u8
+	let c1 = bs[1] | 0x20u8
+	((c0 as U16) << 8u16) | (c1 as U16)
+}
+
+/// Evaluates CLDR cardinal plural rules for integer count `n` in `lang` with zero allocations.
+/// Covers `en`, `de`, `es`, `fr`, `zh`, `ja`, `ko`, `ru`, `pl`, `ar`, and default fallback.
+@NoGC
+pub fun SelectCardinalPlural(lang: String, nRaw: I64) -> PluralCategory {
+	let isZero = nRaw == 0
+	let isOne = nRaw == 1 || nRaw == -1
+	let isTwo = nRaw == 2 || nRaw == -2
+	let code = LangCode2(lang)
+	match code {
+		0x7A68u16 | 0x6A61u16 | 0x6B6Fu16 => .Other // zh, ja, ko
+		0x656Eu16 | 0x6465u16 | 0x6573u16 | 0x6974u16 | 0x7074u16 | 0x6E6Cu16 => {
+			// en, de, es, it, pt, nl
+			if isOne { .One } else { .Other }
+		}
+		0x6672u16 => {
+			// fr
+			if isZero || isOne { .One } else { .Other }
+		}
+		0x7275u16 | 0x756Bu16 => {
+			// ru, uk
+			let m10 = AbsMod(nRaw, 10)
+			let m100 = AbsMod(nRaw, 100)
+			if m10 == 1 && m100 != 11 {
+				return .One
+			}
+			if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) {
+				return .Few
+			}
+			if m10 == 0 || (m10 >= 5 && m10 <= 9) || (m100 >= 11 && m100 <= 14) {
+				return .Many
+			}
+			.Other
+		}
+		0x706Cu16 => {
+			// pl
+			if isOne {
+				return .One
+			}
+			let m10 = AbsMod(nRaw, 10)
+			let m100 = AbsMod(nRaw, 100)
+			if m10 >= 2 && m10 <= 4 && !(m100 >= 12 && m100 <= 14) {
+				return .Few
+			}
+			if m10 == 0 || m10 == 1 || (m10 >= 5 && m10 <= 9) || (m100 >= 12 && m100 <= 14) {
+				return .Many
+			}
+			.Other
+		}
+		0x6172u16 => {
+			// ar
+			if isZero {
+				return .Zero
+			}
+			if isOne {
+				return .One
+			}
+			if isTwo {
+				return .Two
+			}
+			let m100 = AbsMod(nRaw, 100)
+			if m100 >= 3 && m100 <= 10 {
+				return .Few
+			}
+			if m100 >= 11 && m100 <= 99 {
+				return .Many
+			}
+			.Other
+		}
+		_ => if isOne { .One } else { .Other }
+	}
+}
+
+/// Evaluates CLDR ordinal plural rules for integer count `n` in `lang` (e.g. `1st`, `2nd`, `3rd`, `4th`) with zero allocations.
+@NoGC
+pub fun SelectOrdinalPlural(lang: String, nRaw: I64) -> PluralCategory {
+	let code = LangCode2(lang)
+	if code == 0x656Eu16 {
+		// en
+		let m10 = AbsMod(nRaw, 10)
+		let m100 = AbsMod(nRaw, 100)
+		if m10 == 1 && m100 != 11 {
+			return .One
+		}
+		if m10 == 2 && m100 != 12 {
+			return .Two
+		}
+		if m10 == 3 && m100 != 13 {
+			return .Few
+		}
+		return .Other
+	}
+	if code == 0x6672u16 {
+		// fr
+		if nRaw == 1 || nRaw == -1 {
+			return .One
+		}
+		return .Other
+	}
+	.Other
+}

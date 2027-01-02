@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-纯 Lin 国际化（i18n）库（`v0.1.2`，`Lin >= 0.22.0`）：支持零分配 BCP-47 语言标签解析与回退链、HTTP `Accept-Language` 语言协商、零分配 CLDR 基数/序数复数规则、安全命名 `{param}` 插值（`Interpolate`/`InterpolateInto`、`Catalog.TF`/`TFInto`/`TPluralInto`/`TOrdinalInto`，支持可选 HTML 转义与严格/回退模式），以及 JSON / TOML / `BundleSource`（兼容 KV 与 `@Embed`）资源包加载。
+纯 Lin 国际化（i18n）库（`v0.1.4`，`Lin >= 0.22.0`）：支持零分配 BCP-47 语言标签解析与回退链、HTTP `Accept-Language` 语言协商、零分配 CLDR 基数/序数复数规则、安全命名 `{param}` 插值（`Interpolate`/`InterpolateInto`、`Catalog.TF`/`TFInto`/`TPluralInto`/`TOrdinalInto`，支持可选 HTML 转义与严格/回退模式），以及 JSON / TOML / `BundleSource`（兼容 KV 与 `@Embed`）资源包加载。
 
 ## 核心特性
 
@@ -17,7 +17,7 @@
 
 ```toml
 [dependencies]
-"lin-community/i18n" = ">=0.1.2"
+"lin-community/i18n" = ">=0.1.4"
 ```
 
 ## 快速上手
@@ -46,14 +46,14 @@ let plural = try catalog.TPlural("en-US", "items", 3, [:])
 
 ## 基准测试
 
-测于官方 `Lin 0.22.0-rc.1`（`aarch64-macos`，`lin bench --opt speed --samples 5 --time 200ms`）：
+测于官方 `Lin 0.22.0`（`aarch64-macos`，`lin bench --opt speed --samples 3 --time 100ms`）：
 
-| 基准项 | `0.1.1` 中位数 | `0.1.2` 中位数 | 加速比 | `0.1.2` B/op | `0.1.2` allocs/op |
+| 基准项 | `0.1.1` 中位数 | `0.1.4` 中位数 | 加速比 | `0.1.4` B/op | `0.1.4` allocs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `BenchI18nTranslateInterpolate` | 2.6 us (644 B / 21a) | 826.4 ns | **3.15×** | 97 B | 2 |
-| `BenchI18nTranslateInterpolateInto`（`TFInto`，复用 `StringBuilder`） | — | 585.3 ns | **4.44×** | 0 B | 0 |
-| `BenchI18nTranslatePlain`（`T`，BCP-47 回退查找） | — | 338.3 ns | — | 0 B | 0 |
-| `BenchI18nPluralSelect` | 421.1 ns (95 B / 3a) | 65.7 ns | **6.41×** | 0 B | 0 |
+| `BenchI18nTranslateInterpolate` | 2.6 us (644 B / 21a) | 804.8 ns | **3.23×** | 96 B | 2 |
+| `BenchI18nTranslateInterpolateInto`（`TFInto`，复用 `StringBuilder`） | — | 591.0 ns | **4.40×** | 0 B | 0 |
+| `BenchI18nTranslatePlain`（`T`，BCP-47 回退查找） | — | 281.6 ns | — | 0 B | 0 |
+| `BenchI18nPluralSelect` | 421.1 ns (95 B / 3a) | 66.8 ns | **6.30×** | 0 B | 0 |
 
 ## 跨目标支持与说明
 
