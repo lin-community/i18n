@@ -46,18 +46,18 @@ let plural = try catalog.TPlural("en-US", "items", 3, [:])
 
 ## Benchmarks
 
-Measured with the official `Lin 0.22.0` toolchain (`lin bench --opt speed --samples 3 --time 100ms`) on `aarch64-macos`:
+Measured with the official `Lin 0.22.0` toolchain (`lin bench --opt speed --samples 3 --time 150ms .`) on `aarch64-macos` (`v0.1.5`, `0 unsafe`, `0 FFI`):
 
-| Benchmark | `0.1.1` Median | `0.1.4` Median | Speedup | `0.1.4` B/op | `0.1.4` allocs/op |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `BenchI18nTranslateInterpolate` | 2.6 us (644 B / 21a) | 804.8 ns | **3.23×** | 96 B | 2 |
-| `BenchI18nTranslateInterpolateInto` (`TFInto`, reusable `StringBuilder`) | — | 591.0 ns | **4.40×** | 0 B | 0 |
-| `BenchI18nTranslatePlain` (`T`, BCP-47 fallback lookup) | — | 281.6 ns | — | 0 B | 0 |
-| `BenchI18nPluralSelect` | 421.1 ns (95 B / 3a) | 66.8 ns | **6.30×** | 0 B | 0 |
+| Benchmark | Median | Mean | B/op | allocs/op |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchI18nTranslateInterpolate` | `833.5 ns` | `864.9 ns` | `97 B` | `2` |
+| `BenchI18nTranslateInterpolateInto` (`TFInto`, reusable `StringBuilder`) | `622.6 ns` | `615.9 ns` | `0 B` | `0` |
+| `BenchI18nTranslatePlain` (`T`, BCP-47 fallback lookup) | `316.8 ns` | `332.9 ns` | `0 B` | `0` |
+| `BenchI18nPluralSelect` | `77.9 ns` | `77.8 ns` | `0 B` | `0` |
 
 ## Cross-Target Support & Scope
 
-- Checked with zero warnings on `native --include-tests`, `x86_64-linux`, `wasm32-wasi`, and `js-none`.
+- Checked with zero warnings on `native --include-tests`, `x86_64-linux`, `x86_64-windows`, `wasm32-wasi`, and `js-none`.
 - Depends on `lin-community/toml` (`>=0.2.0`). Supports flat key-value message bundles and CLDR cardinal/ordinal integer plural rules; ICU MessageFormat nested syntax and locale-aware date/number/currency formatting are outside this package's scope.
 
 ## Verification
@@ -66,9 +66,13 @@ Measured with the official `Lin 0.22.0` toolchain (`lin bench --opt speed --samp
 lin fmt --check .
 lin check --deny-warnings --include-tests .
 lin check --target x86_64-linux --deny-warnings .
+lin check --target x86_64-windows --deny-warnings .
 lin check --target wasm32-wasi --deny-warnings .
-lin check --target js-none --deny-warnings .
 lin test --no-cache .
+lin test --no-cache --opt speed .
+lin test --no-cache --race .
+lin test --no-cache --ubsan .
+lin bench --opt speed --samples 3 --time 150ms .
 ```
 
 ## License

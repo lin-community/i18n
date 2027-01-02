@@ -3,6 +3,7 @@
 @file:When(BuildTarget.IS_TEST && BuildTarget.HAS_THREADS)
 
 import std.testing
+import std.sync
 
 @Test
 fun TestConcurrentRaceCatalogLookupAndNegotiation8Coroutines(t: ^testing.Test) {
@@ -29,10 +30,12 @@ fun TestConcurrentRaceCatalogLookupAndNegotiation8Coroutines(t: ^testing.Test) {
 		"items.other": "{count} éléments",
 	])
 
-	let doneCh: Channel[Bool] = Channel[Bool].New(8)
+	let wg = sync.WaitGroup.New()
+	let okCount = Mutex[I64].New(0)
 	var g: I64 = 0
 	for g < 8 {
 		let gid = g
+		wg.Add(1)
 		_ = spawn {
 			var ok = true
 			var i: I64 = 0
@@ -78,19 +81,17 @@ fun TestConcurrentRaceCatalogLookupAndNegotiation8Coroutines(t: ^testing.Test) {
 				}
 				i += 1
 			}
-			_ = doneCh <- ok
+			if ok {
+				okCount.With { c =>
+					*c = *c + 1
+					.()
+				}
+			}
+			wg.Done()
 		}
 		g += 1
 	}
-	var passed: I64 = 0
-	var r: I64 = 0
-	for r < 8 {
-		if let .Some(ok) = <-doneCh {
-			if ok {
-				passed += 1
-			}
-		}
-		r += 1
-	}
+	wg.Wait()
+	let passed = okCount.With { c => *c }
 	t.Equal(passed, 8, "all 8 concurrent i18n lookup coroutines must pass")
 }

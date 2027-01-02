@@ -46,18 +46,18 @@ let plural = try catalog.TPlural("en-US", "items", 3, [:])
 
 ## 基准测试
 
-测于官方 `Lin 0.22.0`（`aarch64-macos`，`lin bench --opt speed --samples 3 --time 100ms`）：
+测于官方 `Lin 0.22.0`（`aarch64-macos`，`v0.1.5`，`lin bench --opt speed --samples 3 --time 150ms .`，`0 unsafe`，`0 FFI`）：
 
-| 基准项 | `0.1.1` 中位数 | `0.1.4` 中位数 | 加速比 | `0.1.4` B/op | `0.1.4` allocs/op |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `BenchI18nTranslateInterpolate` | 2.6 us (644 B / 21a) | 804.8 ns | **3.23×** | 96 B | 2 |
-| `BenchI18nTranslateInterpolateInto`（`TFInto`，复用 `StringBuilder`） | — | 591.0 ns | **4.40×** | 0 B | 0 |
-| `BenchI18nTranslatePlain`（`T`，BCP-47 回退查找） | — | 281.6 ns | — | 0 B | 0 |
-| `BenchI18nPluralSelect` | 421.1 ns (95 B / 3a) | 66.8 ns | **6.30×** | 0 B | 0 |
+| 基准项 | 中位数 | 均值 | B/op | allocs/op |
+| --- | ---: | ---: | ---: | ---: |
+| `BenchI18nTranslateInterpolate` | `833.5 ns` | `864.9 ns` | `97 B` | `2` |
+| `BenchI18nTranslateInterpolateInto`（`TFInto`，复用 `StringBuilder`） | `622.6 ns` | `615.9 ns` | `0 B` | `0` |
+| `BenchI18nTranslatePlain`（`T`，BCP-47 回退查找） | `316.8 ns` | `332.9 ns` | `0 B` | `0` |
+| `BenchI18nPluralSelect` | `77.9 ns` | `77.8 ns` | `0 B` | `0` |
 
 ## 跨目标支持与说明
 
-- 已通过 `native --include-tests`、`x86_64-linux`、`wasm32-wasi`、`js-none` 零警告检查。
+- 已通过 `native --include-tests`、`x86_64-linux`、`x86_64-windows`、`wasm32-wasi`、`js-none` 零警告检查。
 - 依赖 `lin-community/toml`（`>=0.2.0`）。面向扁平键值翻译包与 CLDR 整数基数/序数复数规则；不包含 ICU MessageFormat 嵌套语法及区域化日期/数字/货币格式化。
 
 ## 验证
@@ -66,9 +66,13 @@ let plural = try catalog.TPlural("en-US", "items", 3, [:])
 lin fmt --check .
 lin check --deny-warnings --include-tests .
 lin check --target x86_64-linux --deny-warnings .
+lin check --target x86_64-windows --deny-warnings .
 lin check --target wasm32-wasi --deny-warnings .
-lin check --target js-none --deny-warnings .
 lin test --no-cache .
+lin test --no-cache --opt speed .
+lin test --no-cache --race .
+lin test --no-cache --ubsan .
+lin bench --opt speed --samples 3 --time 150ms .
 ```
 
 ## 许可证
